@@ -126,11 +126,14 @@ node src/cli.mjs serve --port 4789 --open</pre>
         </div>
 
         <div class="shot-frame video-frame">
-          <video class="demo-video" autoplay muted loop playsinline controls preload="metadata" poster="./assets/graph-5family-dark.png">
+          <video id="demo-video" class="demo-video" autoplay muted loop playsinline controls preload="metadata" poster="./assets/graph-5family-dark.png">
             <source src="./assets/cross-swarm-demo.mp4" type="video/mp4" />
             Your browser does not support embedded MP4 video.
           </video>
-          <div class="shot-caption">Unedited live capture from AgoraCode v3.1.0 — 5 AI families (19 directed handoffs) hardening a webhook billing ledger in real time.</div>
+          <div class="shot-caption video-caption-bar">
+            <span>Live 5-family Cross-Swarm capture (19 directed handoffs) — Codex, Claude, Antigravity, Grok &amp; OpenCode.</span>
+            <button type="button" id="btn-demo-sound" class="btn btn-primary btn-sm">Play with Voiceover</button>
+          </div>
         </div>
       </div>
     </section>

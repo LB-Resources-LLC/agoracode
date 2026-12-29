@@ -57,4 +57,24 @@
       }
     });
   });
+  // Demo video voiceover toggle (unmute + restart from 0:00 on click)
+  const demoVideo = document.getElementById("demo-video");
+  const soundBtn = document.getElementById("btn-demo-sound");
+  if (demoVideo && soundBtn) {
+    const syncSoundLabel = () => {
+      soundBtn.textContent = demoVideo.muted ? "Play with Voiceover" : "Mute Voiceover";
+    };
+    soundBtn.addEventListener("click", async () => {
+      if (demoVideo.muted) {
+        demoVideo.muted = false;
+        demoVideo.currentTime = 0;
+        await demoVideo.play().catch(() => {});
+      } else {
+        demoVideo.muted = true;
+      }
+      syncSoundLabel();
+    });
+    demoVideo.addEventListener("volumechange", syncSoundLabel);
+    syncSoundLabel();
+  }
 })();
