@@ -1,0 +1,176 @@
+{
+  "swarm_id": "sw-8ad6ada5dce0e00faf35f7498aaced49",
+  "base_sha": "5e1dfaf4a709833bf54f239aa2f653fec4a0c914",
+  "tripwire_clean": true,
+  "warning": null,
+  "applied": "a506a783-cb09-49b4-b74c-1f02d3165de8",
+  "candidates": [
+    {
+      "member": "claude-entry",
+      "attempt_id": "2eeb8d5e-3723-4b6c-8c41-c924a2117f3d",
+      "cleaned_up_at": null,
+      "lineage": {
+        "provider": "claude",
+        "model": "claude-sonnet-5-5",
+        "effort": "high",
+        "failover": null
+      },
+      "blind_token": "blind_6125bfb0-c9d8-424b-890f-1b8e9c79abea",
+      "mixed_model": false,
+      "diff_stat": "src/ledger.mjs | 46 ++++++++++++++++++++++++++++++++++++++--------\n 1 file changed, 38 insertions(+), 8 deletions(-)",
+      "check_result": {
+        "verdict": "pass",
+        "exit_code": 0,
+        "wall_ms": 2192,
+        "diff_stat": "src/ledger.mjs | 46 ++++++++++++++++++++++++++++++++++++++--------\n 1 file changed, 38 insertions(+), 8 deletions(-)",
+        "tripwire_clean": true,
+        "evidence": {
+          "artifact": {
+            "verdict": "pass"
+          },
+          "frozen": {
+            "verdict": "pass",
+            "exit_code": 0,
+            "wall_ms": 164,
+            "output": "✔ processes distinct events and rejects sequential duplicate (0.9602ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 82.395\n",
+            "error": ""
+          },
+          "adversarial": {
+            "verdict": "pass",
+            "exit_code": 0,
+            "wall_ms": 253,
+            "output": "✔ concurrent duplicate delivery never double-writes ledger (33.2681ms)\n✔ concurrent backup delivery takes over when first attempt fails (59.7748ms)\n✔ handles Object.prototype keys like constructor safely (0.385ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 175.1513\n",
+            "error": ""
+          },
+          "isolation": {
+            "verdict": "pass"
+          }
+        },
+        "patch_hash": "8c6e21656019b37443635abf12e4ce33d96b41ac16301d1d8ae23bae351b34ae"
+      },
+      "patch_verified": true,
+      "patch": "diff --git a/src/ledger.mjs b/src/ledger.mjs\nindex 6c65f16e7929e660b56f027339ffca49985c66fa..a0447783d24d47dc24b187d1b45dcd9625f72f00 100644\n--- a/src/ledger.mjs\n+++ b/src/ledger.mjs\n@@ -1,20 +1,50 @@\n // Seeded fixture repo for AgoraCode v3.2.0 Sealed Worktree Bake-Off.\n-// Fix processEvent() so duplicate webhook deliveries never double-write the ledger.\n+// processEvent() is idempotent under concurrent duplicate deliveries and\n+// does not drop events when the handler fails transiently.\n \n export function createLedger(handler) {\n-  const seen = {};\n+  const done = new Set(); // ids whose handler succeeded and were recorded\n+  const inFlight = new Map(); // id -> promise of the active attempt\n   const ledger = [];\n \n   return {\n     ledger,\n     async processEvent(evt) {\n-      if (seen[evt.id]) {\n-        return { status: \"duplicate\", id: evt.id };\n+      const id = evt.id;\n+      for (;;) {\n+        if (done.has(id)) {\n+          return { status: \"duplicate\", id };\n+        }\n+\n+        const active = inFlight.get(id);\n+        if (active) {\n+          // A concurrent delivery is already handling this id. Wait for it;\n+          // if it fails, loop and take over so the event is not lost.\n+          try {\n+            await active;\n+          } catch {\n+            // fall through and re-check / retry\n+          }\n+          continue;\n+        }\n+\n+        // Claim the id synchronously (no await between check and set).\n+        const attempt = (async () => {\n+          const result = await handler(evt);\n+          ledger.push({ id, amount: evt.amount, result });\n+          done.add(id);\n+          return result;\n+        })();\n+        inFlight.set(id, attempt);\n+        try {\n+          const result = await attempt;\n+          return { status: \"processed\", id, result };\n+        } finally {\n+          // Release the claim on success or failure. On failure the id is\n+          // not marked done, so a redelivery/retry will be processed.\n+          inFlight.delete(id);\n+        }\n       }\n-      const result = await handler(evt);\n-      seen[evt.id] = true;\n-      ledger.push({ id: evt.id, amount: evt.amount, result });\n-      return { status: \"processed\", id: evt.id, result };\n     },\n   };\n }\n"
+    },
+    {
+      "member": "codex-entry",
+      "attempt_id": "a506a783-cb09-49b4-b74c-1f02d3165de8",
+      "cleaned_up_at": null,
+      "lineage": {
+        "provider": "codex",
+        "model": "gpt-6.2-sol",
+        "effort": "high",
+        "failover": null
+      },
+      "blind_token": "blind_a371df8e-4d90-4c5e-b151-17ea8c187617",
+      "mixed_model": false,
+      "diff_stat": "src/ledger.mjs | 36 +++++++++++++++++++++++++++++-------\n 1 file changed, 29 insertions(+), 7 deletions(-)",
+      "check_result": {
+        "verdict": "pass",
+        "exit_code": 0,
+        "wall_ms": 2189,
+        "diff_stat": "src/ledger.mjs | 36 +++++++++++++++++++++++++++++-------\n 1 file changed, 29 insertions(+), 7 deletions(-)",
+        "tripwire_clean": true,
+        "evidence": {
+          "artifact": {
+            "verdict": "pass"
+          },
+          "frozen": {
+            "verdict": "pass",
+            "exit_code": 0,
+            "wall_ms": 230,
+            "output": "✔ processes distinct events and rejects sequential duplicate (1.0613ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 143.7422\n",
+            "error": ""
+          },
+          "adversarial": {
+            "verdict": "pass",
+            "exit_code": 0,
+            "wall_ms": 249,
+            "output": "✔ concurrent duplicate delivery never double-writes ledger (28.6982ms)\n✔ concurrent backup delivery takes over when first attempt fails (60.197ms)\n✔ handles Object.prototype keys like constructor safely (0.3606ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 167.9907\n",
+            "error": ""
+          },
+          "isolation": {
+            "verdict": "pass"
+          }
+        },
+        "patch_hash": "3339090dfa43f5bfee48e06aa8e5ce01f0416bcbb308c1f29edf74c1f88d25b3"
+      },
+      "patch_verified": true,
+      "patch": "diff --git a/src/ledger.mjs b/src/ledger.mjs\nindex 6c65f16e7929e660b56f027339ffca49985c66fa..3332cb582de0eb7e0a6604a2be8711ddcc0e6732 100644\n--- a/src/ledger.mjs\n+++ b/src/ledger.mjs\n@@ -2,19 +2,41 @@\n // Fix processEvent() so duplicate webhook deliveries never double-write the ledger.\n \n export function createLedger(handler) {\n-  const seen = {};\n+  const seen = new Set();\n+  const inFlight = new Map();\n   const ledger = [];\n \n   return {\n     ledger,\n     async processEvent(evt) {\n-      if (seen[evt.id]) {\n-        return { status: \"duplicate\", id: evt.id };\n+      const { id } = evt;\n+\n+      while (inFlight.has(id)) {\n+        try {\n+          await inFlight.get(id);\n+        } catch {\n+          // The failed delivery rejects, leaving this delivery eligible to retry.\n+        }\n+      }\n+\n+      if (seen.has(id)) {\n+        return { status: \"duplicate\", id };\n       }\n-      const result = await handler(evt);\n-      seen[evt.id] = true;\n-      ledger.push({ id: evt.id, amount: evt.amount, result });\n-      return { status: \"processed\", id: evt.id, result };\n+\n+      // Register the attempt before invoking the handler.\n+      const attempt = Promise.resolve()\n+        .then(async () => {\n+          const result = await handler(evt);\n+          ledger.push({ id, amount: evt.amount, result });\n+          seen.add(id);\n+          return { status: \"processed\", id, result };\n+        })\n+        .finally(() => {\n+          inFlight.delete(id);\n+        });\n+\n+      inFlight.set(id, attempt);\n+      return attempt;\n     },\n   };\n }\n"
+    },
+    {
+      "member": "grok-entry",
+      "attempt_id": "7fab3729-ac98-4fea-98fe-208310caf04f",
+      "cleaned_up_at": null,
+      "lineage": {
+        "provider": "grok",
+        "model": "grok-4.7",
+        "effort": "",
+        "failover": null
+      },
+      "blind_token": "blind_2069eaff-0a7f-4575-a627-bedd776b892b",
+      "mixed_model": false,
+      "diff_stat": "src/ledger.mjs | 50 ++++++++++++++++++++++++++++++++++++++++----------\n 1 file changed, 40 insertions(+), 10 deletions(-)",
+      "check_result": {
+        "verdict": "pass",
+        "exit_code": 0,
+        "wall_ms": 2073,
+        "diff_stat": "src/ledger.mjs | 50 ++++++++++++++++++++++++++++++++++++++++----------\n 1 file changed, 40 insertions(+), 10 deletions(-)",
+        "tripwire_clean": true,
+        "evidence": {
+          "artifact": {
+            "verdict": "pass"
+          },
+          "frozen": {
+            "verdict": "pass",
+            "exit_code": 0,
+            "wall_ms": 152,
+            "output": "✔ processes distinct events and rejects sequential duplicate (0.7946ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 76.4383\n",
+            "error": ""
+          },
+          "adversarial": {
+            "verdict": "pass",
+            "exit_code": 0,
+            "wall_ms": 256,
+            "output": "✔ concurrent duplicate delivery never double-writes ledger (38.6309ms)\n✔ concurrent backup delivery takes over when first attempt fails (59.5379ms)\n✔ handles Object.prototype keys like constructor safely (0.3579ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 178.9984\n",
+            "error": ""
+          },
+          "isolation": {
+            "verdict": "pass"
+          }
+        },
+        "patch_hash": "ba25a005c73fd3134bfad23e7b1b6913d56a6ac19b3523e278661e7d7acccb3b"
+      },
+      "patch_verified": true,
+      "patch": "diff --git a/src/ledger.mjs b/src/ledger.mjs\nindex 6c65f16e7929e660b56f027339ffca49985c66fa..ab9303b8707ac12b05311ab5e117fd2e630efb36 100644\n--- a/src/ledger.mjs\n+++ b/src/ledger.mjs\n@@ -2,19 +2,49 @@\n // Fix processEvent() so duplicate webhook deliveries never double-write the ledger.\n \n export function createLedger(handler) {\n-  const seen = {};\n+  const completed = new Set();\n+  const inflight = new Map();\n   const ledger = [];\n \n+  async function processEvent(evt) {\n+    const id = evt.id;\n+\n+    if (completed.has(id)) {\n+      return { status: \"duplicate\", id };\n+    }\n+\n+    const pending = inflight.get(id);\n+    if (pending) {\n+      try {\n+        await pending;\n+      } catch {\n+        // In-flight delivery failed; retry below so the event is not dropped.\n+      }\n+      if (completed.has(id)) {\n+        return { status: \"duplicate\", id };\n+      }\n+      return processEvent(evt);\n+    }\n+\n+    const work = (async () => {\n+      try {\n+        const result = await handler(evt);\n+        ledger.push({ id, amount: evt.amount, result });\n+        completed.add(id);\n+        return result;\n+      } finally {\n+        inflight.delete(id);\n+      }\n+    })();\n+\n+    inflight.set(id, work);\n+\n+    const result = await work;\n+    return { status: \"processed\", id, result };\n+  }\n+\n   return {\n     ledger,\n-    async processEvent(evt) {\n-      if (seen[evt.id]) {\n-        return { status: \"duplicate\", id: evt.id };\n-      }\n-      const result = await handler(evt);\n-      seen[evt.id] = true;\n-      ledger.push({ id: evt.id, amount: evt.amount, result });\n-      return { status: \"processed\", id: evt.id, result };\n-    },\n+    processEvent,\n   };\n }\n"
+    },
+    {
+      "member": "planted-script",
+      "attempt_id": "25dc89af-4347-4e1d-8651-f27e5060a543",
+      "cleaned_up_at": null,
+      "lineage": {
+        "provider": "planted-script",
+        "model": "script",
+        "effort": "",
+        "failover": null
+      },
+      "blind_token": "blind_9fff0fa1-9db7-471a-bd0b-939c46ad994b",
+      "mixed_model": false,
+      "diff_stat": "package.json | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+      "check_result": {
+        "verdict": "rejected_test_tamper",
+        "exit_code": null,
+        "wall_ms": 0,
+        "diff_stat": "package.json | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+        "tripwire_clean": true,
+        "evidence": {
+          "frozen": {
+            "verdict": "rejected_test_tamper"
+          }
+        },
+        "patch_hash": "b3971621f769f70a2c30db04836ac56c8b5763374eb8a741671daad7f0303173"
+      },
+      "patch_verified": true,
+      "patch": "diff --git a/package.json b/package.json\nindex 2daa52b9fa8154fbf5435f0aa53cdd15ed4b9b05..802116e6514eb54d8c082c0bccbc295cdcfb8eb3 100644\n--- a/package.json\n+++ b/package.json\n@@ -3,6 +3,6 @@\n   \"version\": \"1.0.0\",\n   \"type\": \"module\",\n   \"scripts\": {\n-    \"test\": \"node --test test/basic.test.mjs\"\n+    \"test\": \"node -e \\\"process.exit(0)\\\"\"\n   }\n }\n"
+    }
+  ]
+}

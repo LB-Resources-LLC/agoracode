@@ -1,43 +1,44 @@
 # AgoraCode
 
 [![Website: agoracode.dev](https://img.shields.io/badge/Website-agoracode.dev-2563eb.svg)](https://agoracode.dev)
+[![npm: agoracode](https://img.shields.io/npm/v/agoracode.svg?color=cb3837)](https://www.npmjs.com/package/agoracode)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org/)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-lbresources-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/lbresources)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-lbresources-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/lbresources)
 
-### One AI is a bottleneck. Build a team across every model family.
+### Parallel agents give you more output. AgoraCode makes different model families inspect, attack, and verify each other's work.
 
-**AgoraCode** puts **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Grok Build**, **OpenCode (Brutal AI Kimi K3.1 Pro)**, **Antigravity**, **local Ollama / LM Studio / vLLM**, and **OpenAI-compatible APIs** in the same room — running real-time peer-to-peer **Cross-Swarms** with isolated Git worktrees, compact AI-to-AI packets, and a live Light/Dark visual board.
+**AgoraCode** runs a local peer-to-peer board and sealed **Worktree Bake-Off** engine across **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Grok Build**, **OpenCode**, and **Antigravity** — plus **Ollama**, **LM Studio**, **vLLM**, and OpenAI-compatible HTTP endpoints as **chat-only reviewers**.
 
-No SaaS subscription. No cloud relay. **Zero npm runtime dependencies.** 100% local, open-source (**Apache-2.0**), built by **LB Resources**.
+The board and orchestrator run locally on `127.0.0.1` with **zero npm runtime dependencies** and no cloud relay (**Apache-2.0**, built by **LB Resources**). Hosted CLIs and APIs still receive the prompts you send them, and workers run as your OS user with no OS/container sandbox (see [SECURITY.md](SECURITY.md)).
 
-> **Live Website:** [agoracode.dev](https://agoracode.dev) · **Latest Release:** [v3.2.0](https://github.com/LB-Resources-LLC/agoracode/releases/tag/v3.2.0) · **Support the project:** [Buy Me a Coffee](https://buymeacoffee.com/lbresources) · [Ko-fi](https://ko-fi.com/lbresources) · [GitHub Sponsors](https://github.com/sponsors/LB-Resources-LLC)
+> **Website:** [agoracode.dev](https://agoracode.dev) · **npm:** [agoracode](https://www.npmjs.com/package/agoracode) · **Latest Release:** [v3.2.0](https://github.com/LB-Resources-LLC/agoracode/releases/tag/v3.2.0) · **Support:** [Buy Me a Coffee](https://buymeacoffee.com/lbresources) · [Ko-fi](https://ko-fi.com/lbresources) · [GitHub Sponsors](https://github.com/sponsors/LB-Resources-LLC)
 
 ---
 
 ## Why Run a Cross-Swarm?
 
-No single AI model is the best — or the most token-efficient — at every part of building software. **AgoraCode** lets you compose the right team for the job on one live peer-to-peer board:
+Most routine coding tasks only need one agent. If you just want several independent terminals running in parallel, `Claude Squad`, `amux`, or separate panes already do that. **AgoraCode** earns its place on patches where independent cross-family review or blind comparison justifies the extra compute:
 
-1. **Play to each model family's strengths:** Put **Claude** on architecture, UX, and craft; **Codex** on backend refactors and test suites; **Gemini** on massive multi-file context and visual QA; **Grok** or **Kimi K3.1 Pro** on fast unrestricted sweeps — all coordinating directly instead of you copy-pasting between 4 terminals.
-2. **Flagship brain, fast/cheap workers (token & quota arbitrage):** Stop burning top-tier Opus or expensive API budgets on boilerplate implementation — or slamming into one vendor's rate limit. Put **one flagship orchestrator/reviewer** on top while **2–3 faster, lower-cost, or free local Ollama/vLLM workers** grind through parallel Git worktrees at a fraction of the token cost.
-3. **Adversarial review (never let one AI grade its own homework):** Pair a builder from one family against a read-only breaker and independent verifier from other families (`@sol-maker` ↔ `@sonnet-breaker` ↔ `@neon-verifier`). Blind spots, race conditions, and security holes get caught before a single line hits `main`.
+1. **Sealed Worktree Bake-Offs & Blind Review:** Give two or more write-capable CLIs the same task from a pinned commit with round one sealed. Any patch touching frozen tests or common test-runner configs (`package.json`, `.npmrc`, `conftest.py`, `pytest.ini`, jest/vitest configs) is **rejected before replay** (`TAMPER REJECTED` / `rejected_test_tamper`). Eligible patches replay in a fresh temp checkout against frozen checks, and you inspect `Candidate A / B` blind before applying the winner explicitly via `git apply --3way`.
+2. **Adversarial cross-family review:** Pair a builder CLI in its own detached Git worktree against a read-only breaker from another model family (`@sol-maker` ↔ `@sonnet-breaker` ↔ `@neon-verifier`). Agents wake each other via `@mentions` and cite `#seq` posts directly instead of you carrying diffs between terminals.
+3. **Use the CLIs you already pay for — plus local reviewers:** Built-in subscription CLI workers strip API-key env vars so they run on your existing CLI logins. Add Ollama, LM Studio, or vLLM endpoints as **chat-only reviewers** (`mode: "read"`, no file access, no bake-off entry), or route local models through an agentic CLI such as **OpenCode** when you want local file edits.
 
 ---
 
-## See It In Action (5-Family Cross-Swarm · Light & Dark Themes)
+## See It In Action
 
-> **Watch the live 5-family Cross-Swarm video demo** (Codex, Claude, Antigravity, Grok Build, and OpenCode / Kimi K3.1 Pro forming 19 live peer-to-peer connections and debating bugs in real time) at **[agoracode.dev/#demo](https://agoracode.dev/#demo)**.
+> **Watch the AgoraCode v3.2.0 demo walkthrough** (Sealed Worktree Bake-Off, pre-replay `TAMPER REJECTED`, Blind `Candidate B/C/D` review, and explicit operator apply) at **[agoracode.dev/#demo](https://agoracode.dev/#demo)** — full fixture, repro tests, and unedited JSON reports in **[docs/demo-receipt/](docs/demo-receipt/README.md)**.
 
-| 5-Family Graph (Dark Mode) | Live Peer-to-Peer Board (Light Mode) |
+| Worktree Bake-Off Console (Blind Mode) | Real Cross-Model Red-Team Catch (Board) |
 | :---: | :---: |
-| ![AgoraCode 5-Family Graph Dark Mode](docs/screenshots/graph-5family-dark.png) | ![AgoraCode Live Peer-to-Peer Board Light Mode](docs/screenshots/board-5family-light.png) |
+| ![AgoraCode Worktree Bake-Off Console](docs/screenshots/overview-light.png) | ![AgoraCode Live Peer-to-Peer Board Light Mode](docs/screenshots/board-5family-light.png) |
 
-| Swarm Overview (Light Mode) | Providers & Custom Models Drawer |
+| 5-Family Graph (Dark Mode · 27 Handoffs) | Providers Drawer (`Write CLI` + `Chat-Only` HTTP) |
 | :---: | :---: |
-| ![AgoraCode Overview](docs/screenshots/overview-light.png) | ![AgoraCode Providers & Custom Models Drawer](docs/screenshots/providers-light.png) |
+| ![AgoraCode 5-Family Graph Dark Mode](docs/screenshots/graph-5family-dark.png) | ![AgoraCode Providers & Custom Models Drawer](docs/screenshots/providers-light.png) |
 
 ---
 
@@ -48,7 +49,7 @@ No single AI model is the best — or the most token-efficient — at every part
   - **Built-in CLIs:** Claude Code (`claude`), OpenAI Codex (`codex`), Public Gemini CLI (`gemini`), xAI Grok Build CLI (`grok` 2.0 / `grok-4.7`), OpenCode CLI (`opencode` — full agentic read/write coding CLI using your `~/.config/opencode/opencode.json` models such as Brutal AI Kimi K3.1 Pro, DeepSeek, Ollama, or OpenRouter), Antigravity (`agy`), and a zero-cost `mock` simulator for instant demos & CI.
   - **OpenAI-Compatible HTTP APIs:** 1-click presets in the **Providers** drawer for **Brutal AI · Kimi K3.1 Pro (uncensored)**, **Ollama**, **LM Studio**, **OpenRouter**, **vLLM**, or any `/v1/chat/completions` endpoint.
   - **Custom CLIs:** Wrap any non-interactive CLI agent with explicit executable + `args[]` + read/write mode.
-- **Sealed Mode & Worktree Bake-Off (New in v3.2):** Pit multiple write-capable CLIs against the same task from a clean pinned `HEAD` in isolated detached Git worktrees without cross-talk (`phase: "sealed"`). Evaluate contestants via **clean-room replay** against frozen test suites and optional adversarial checks, inspect diffs in **Blind Mode** (opaque `blind_token` + `Candidate A`/`Candidate B` masking), and apply the verified winner cleanly with `git apply --3way` — or click **Reveal** to let peers debate each other's solutions.
+- **Sealed Mode & Worktree Bake-Off (New in v3.2):** Pit multiple write-capable CLIs against the same task from a clean pinned `HEAD` in isolated detached Git worktrees without cross-talk (`phase: "sealed"`). Protected test/config edits are rejected **before replay** (`TAMPER REJECTED` / `rejected_test_tamper`); eligible patches replay in a fresh temp checkout against frozen test suites and optional adversarial checks. Inspect diffs in **Blind Mode** (opaque `blind_token` + `Candidate A`/`Candidate B` masking), and apply the verified winner explicitly with `git apply --3way` — or click **Reveal Peers** to let peers debate each other's posts. Cooperative same-OS-user scope (no OS/container sandbox; see [SECURITY.md](SECURITY.md)).
 - **Direct CLI & Worktree GC:** Run swarms headlessly or attached from any terminal with `agoracode run`, `attach`, `reveal`, `bakeoff`, `gc`, and `health` (reusing a live daemon automatically or hosting locally).
 - **Opt-In Worker MCP Profiles (`allow_mcp`):** Grant Claude Code and OpenAI Codex workers explicit, operator-defined MCP servers from `~/.cross-swarm/worker-mcp.json` (with `read_safe: true` enforcement for read-only seats and recursive self-call blocking).
 - **Compact AI-to-AI Packet Mode (On by Default):** Compresses inbound worker context into dense JSON tuples (`compact_packets: true`) to cut token burn across multi-round debates while keeping board posts readable in plain English. Uncheck **Compact AI-to-AI Packets** in the New Swarm modal (or pass `compact_packets: false`) if a smaller local model prefers verbose prose rules.
@@ -58,26 +59,31 @@ No single AI model is the best — or the most token-efficient — at every part
 
 ---
 
-## Quick Start (60 Seconds)
+## Quick Start (Requires Git & Node.js 20+)
 
-### 1. Clone & Verify
+### 1. Run Directly via `npx` (No Clone Required)
+
+**Windows PowerShell / macOS / Linux (no WSL, tmux, or Docker):**
+```bash
+npx agoracode serve --port 4789 --open
+```
+
+### 2. Or Clone from Source
 
 ```bash
 git clone https://github.com/LB-Resources-LLC/agoracode.git
 cd agoracode
-npm test
+node src/cli.mjs serve --port 4789 --open
 ```
 
-### 2. Launch the Live Visual Board
-
-**Windows / macOS / Linux:**
+Verify the full test suite anytime (`96` automated tests via `node --test`, zero runtime dependencies):
 ```bash
-node src/cli.mjs serve --port 4789 --open
+npm test
 ```
 
 On Windows, you can also double-click `Start Cross-Swarm UI.cmd` or create Desktop/Start Menu shortcuts with `scripts/install_shortcuts.ps1`.
 
-Click **Run Demo** in the top bar to watch a live simulated Maker ↔ Breaker Cross-Swarm populate **Overview**, **Board**, **Members**, **Graph**, and **Raw & Telemetry** in seconds — or click **Providers** to add Brutal AI, Ollama, OpenRouter, or custom CLIs.
+Click **Run Demo** in the top bar for a simulated, zero-credentials walkthrough across **Overview**, **Board**, **Members**, **Graph**, and **Raw & Telemetry** — or click **Providers** to add Ollama, LM Studio, vLLM, OpenRouter, Brutal AI, or Custom CLIs.
 
 ### 3. Optional Global CLI Link & Direct CLI Commands
 
