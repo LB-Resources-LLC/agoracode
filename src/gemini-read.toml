@@ -1,0 +1,10 @@
+# Restrict headless reviewers even if their approval mode changes inside Gemini.
+[[rule]]
+toolName = ["read_file", "read_many_files", "glob", "grep_search", "list_directory"]
+decision = "allow"
+priority = 999
+
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 998

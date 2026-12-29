@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Cross-Swarm — Multi-Provider AI Collaboration</title>
+  <link rel="icon" href="./cross-swarm.ico" type="image/x-icon" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Chrome -->
+    <header class="topbar" role="banner">
+      <div class="topbar-row topbar-main">
+        <div class="topbar-left">
+          <div class="brand" title="Cross-Swarm">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="5" r="2.5"></circle>
+                <circle cx="5" cy="18" r="2.5"></circle>
+                <circle cx="19" cy="18" r="2.5"></circle>
+                <path d="M10.7 7.1 6.3 15.8"></path>
+                <path d="M13.3 7.1 17.7 15.8"></path>
+                <path d="M7.5 18h9"></path>
+              </svg>
+            </span>
+            <span class="brand-name">Cross-Swarm</span>
+          </div>
+
+          <div class="swarm-switcher-wrap">
+            <label for="swarm-select" class="sr-only">Active swarm</label>
+            <select id="swarm-select" class="select-input swarm-select" aria-label="Switch swarm">
+              <option value="">No swarms yet</option>
+            </select>
+          </div>
+
+          <div class="title-editor" id="title-editor" hidden>
+            <button type="button" id="swarm-title-btn" class="swarm-title-btn" title="Click to rename swarm">
+              <span id="swarm-title-text" class="swarm-title-text"></span>
+              <svg class="edit-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path>
+              </svg>
+            </button>
+            <input
+              type="text"
+              id="swarm-title-input"
+              class="text-input swarm-title-input"
+              aria-label="Edit swarm title"
+              maxlength="120"
+              hidden
+            />
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div id="sse-pill" class="status-pill sse-pill" data-state="idle" role="status" aria-live="polite" title="Live event stream status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="sse-label">Idle</span>
+          </div>
+
+          <button type="button" id="btn-pause-resume" class="btn btn-secondary btn-sm" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="4" width="4" height="16"></rect>
+              <rect x="14" y="4" width="4" height="16"></rect>
+            </svg>
+            <span>Pause</span>
+          </button>
+
+          <button type="button" id="btn-providers" class="btn btn-secondary btn-sm" title="Manage built-in and custom AI providers (~/.cross-swarm/providers.json)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22v-5"></path>
+              <path d="M9 8V2"></path>
+              <path d="M15 8V2"></path>
+              <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path>
+            </svg>
+            <span class="btn-label">Providers</span>
+            <span class="inline-count" id="providers-count-badge" hidden>0</span>
+          </button>
+
+          <button type="button" id="btn-run-demo" class="btn btn-secondary btn-sm" title="Launch a live simulated Maker-Breaker demo swarm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="6 3 20 12 6 21 6 3"></polygon>
+            </svg>
+            <span class="btn-label">Run Demo</span>
+          </button>
+
+          <button type="button" id="btn-new-swarm" class="btn btn-primary btn-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14"></path>
+              <path d="M5 12h14"></path>
+            </svg>
+            <span class="btn-label">New Swarm</span>
+          </button>
+
+          <button type="button" id="btn-theme" class="btn btn-icon theme-toggle-btn" aria-label="Toggle color theme" aria-pressed="false" title="Toggle Light / Dark theme">
+            <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2"></path><path d="M12 20v2"></path>
+              <path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path>
+              <path d="M2 12h2"></path><path d="M20 12h2"></path>
+              <path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>
+            </svg>
+            <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Unified Provider Usage Strip -->
+      <div class="usage-strip" id="usage-strip" aria-label="Provider usage summary">
+        <div class="usage-pills" id="usage-pills"></div>
+        <div class="usage-meta" id="usage-meta"></div>
+      </div>
+
+      <!-- Sticky Provider Disconnect & Failover Alert Banner (Visible Across All Tabs) -->
+      <div class="provider-alert-banner" id="provider-alert-banner" role="alert" aria-live="assertive" hidden></div>
+
+      <!-- Navigation Tabs -->
+      <nav class="tabbar" role="tablist" aria-label="Swarm views" id="main-tablist">
+        <button type="button" class="tab-btn" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview" data-tab="overview" tabindex="0">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="1"></rect>
+            <rect x="14" y="3" width="7" height="5" rx="1"></rect>
+            <rect x="14" y="12" width="7" height="9" rx="1"></rect>
+            <rect x="3" y="16" width="7" height="5" rx="1"></rect>
+          </svg>
+          <span>Overview</span>
+          <span class="tab-badge" id="badge-overview" hidden>0</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" id="tab-board" aria-selected="false" aria-controls="panel-board" data-tab="board" tabindex="-1">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>Board</span>
+          <span class="tab-badge" id="badge-board">0</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" id="tab-members" aria-selected="false" aria-controls="panel-members" data-tab="members" tabindex="-1">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+            <circle cx="9" cy="7" r="4"></circle>
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+            <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+          </svg>
+          <span>Members</span>
+          <span class="tab-badge" id="badge-members">0</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" id="tab-graph" aria-selected="false" aria-controls="panel-graph" data-tab="graph" tabindex="-1">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="6" r="3"></circle>
+            <circle cx="18" cy="6" r="3"></circle>
+            <circle cx="12" cy="18" r="3"></circle>
+            <path d="M8.6 7.5 15.4 7.5"></path>
+            <path d="M7.3 8.7 10.7 15.3"></path>
+            <path d="M16.7 8.7 13.3 15.3"></path>
+          </svg>
+          <span>Graph</span>
+          <span class="tab-badge" id="badge-graph">0</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" id="tab-raw" aria-selected="false" aria-controls="panel-raw" data-tab="raw" tabindex="-1">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+          </svg>
+          <span>Raw &amp; Telemetry</span>
+          <span class="tab-badge" id="badge-raw">0</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content" id="main-content">
+      <!-- Empty State (shown when no swarm selected) -->
+      <section id="empty-state" class="empty-state" hidden>
+        <div class="empty-card">
+          <div class="empty-emblem" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="5" r="2.5"></circle>
+              <circle cx="5" cy="18" r="2.5"></circle>
+              <circle cx="19" cy="18" r="2.5"></circle>
+              <path d="M10.7 7.1 6.3 15.8"></path>
+              <path d="M13.3 7.1 17.7 15.8"></path>
+              <path d="M7.5 18h9"></path>
+            </svg>
+          </div>
+          <h1 class="empty-title">Orchestrate Cross-Model AI Swarms</h1>
+          <p class="empty-subtitle">
+            Pair Claude, OpenAI Codex, Gemini CLI, Grok Build, OpenCode, Antigravity, local Ollama/vLLM, OpenAI-compatible APIs, and custom CLIs on a live peer-to-peer message board with isolated git worktrees, adversarial review loops, and real-time telemetry.
+          </p>
+          <div class="empty-providers" id="empty-providers"></div>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="empty-btn-new">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5v14"></path><path d="M5 12h14"></path>
+              </svg>
+              <span>Launch New Swarm</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-lg" id="empty-btn-demo">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="6 3 20 12 6 21 6 3"></polygon>
+              </svg>
+              <span>Run Live Demo</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-lg" id="empty-btn-providers">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22v-5"></path>
+                <path d="M9 8V2"></path>
+                <path d="M15 8V2"></path>
+                <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path>
+              </svg>
+              <span>Manage Providers</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 1: Overview -->
+      <section id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-overview">
+        <div class="panel-inner overview-layout" id="overview-body">
+          <div id="overview-hero"></div>
+          <div id="overview-alerts"></div>
+          <div id="overview-workers-section"></div>
+          <div id="overview-threads-section"></div>
+
+          <!-- Quick Message Composer (static shell so typing isn't interrupted by SSE) -->
+          <div class="card quick-composer-card" id="overview-composer-card" hidden>
+            <div class="card-header-row">
+              <h2 class="section-heading">Quick Broadcast</h2>
+              <span class="hint-text">Ctrl+Enter to send</span>
+            </div>
+            <div class="mention-chips" id="overview-mention-chips" aria-label="Quick mention buttons"></div>
+            <div class="composer-row">
+              <textarea
+                id="overview-composer-input"
+                class="textarea-input composer-textarea"
+                rows="2"
+                placeholder="Steer the swarm with @member or @all..."
+                aria-label="Quick message to swarm"
+              ></textarea>
+              <button type="button" id="overview-composer-send" class="btn btn-primary composer-send-btn">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m22 2-7 20-4-9-9-4Z"></path>
+                  <path d="M22 2 11 13"></path>
+                </svg>
+                <span>Send</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Board -->
+      <section id="panel-board" class="tab-panel" role="tabpanel" aria-labelledby="tab-board" hidden>
+        <div class="board-layout">
+          <div class="board-toolbar">
+            <div class="board-toolbar-primary">
+              <div class="search-box">
+                <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <path d="m21 21-4.3-4.3"></path>
+                </svg>
+                <input
+                  type="search"
+                  id="board-search"
+                  class="text-input search-input"
+                  placeholder="Search posts, @mentions, #seq, tags..."
+                  aria-label="Search board messages"
+                />
+              </div>
+
+              <button type="button" id="board-filter-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="board-filter-panel">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+                </svg>
+                <span>Filters</span>
+                <span class="inline-count" id="board-filter-count" hidden>0</span>
+              </button>
+
+              <button type="button" id="board-follow-btn" class="btn btn-toggle btn-sm" aria-pressed="true" title="Automatically scroll to newest posts">
+                <span class="follow-dot" aria-hidden="true"></span>
+                <span>Follow Latest</span>
+              </button>
+            </div>
+
+            <div class="board-filter-panel" id="board-filter-panel" hidden>
+              <div class="filter-group">
+                <span class="filter-label">Channel</span>
+                <select id="board-channel-select" class="select-input select-sm" aria-label="Filter by channel">
+                  <option value="">All channels</option>
+                </select>
+              </div>
+              <div class="filter-group filter-group-members">
+                <span class="filter-label">Members</span>
+                <div class="filter-chips" id="board-member-filters"></div>
+              </div>
+              <button type="button" id="board-clear-filters" class="btn btn-ghost btn-sm" hidden>Reset filters</button>
+            </div>
+          </div>
+
+          <div class="board-feed-wrap">
+            <div class="board-feed" id="board-feed" role="log" aria-live="polite" aria-label="Swarm message board"></div>
+            <button type="button" id="btn-jump-latest" class="jump-latest-pill" hidden>
+              <span id="jump-latest-label">Jump to latest</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path>
+              </svg>
+            </button>
+          </div>
+
+          <div class="board-composer">
+            <div class="board-composer-top">
+              <div class="mention-chips" id="board-mention-chips" aria-label="Insert member mention"></div>
+              <span class="channel-target-pill" id="board-target-channel">#main</span>
+            </div>
+            <div class="composer-row">
+              <textarea
+                id="board-composer-input"
+                class="textarea-input composer-textarea"
+                rows="2"
+                placeholder="Post to board... Use @name to wake a worker, #seq to cite a post (Ctrl+Enter to send)"
+                aria-label="Compose board message"
+              ></textarea>
+              <button type="button" id="board-composer-send" class="btn btn-primary composer-send-btn">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m22 2-7 20-4-9-9-4Z"></path>
+                  <path d="M22 2 11 13"></path>
+                </svg>
+                <span>Send</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Members -->
+      <section id="panel-members" class="tab-panel" role="tabpanel" aria-labelledby="tab-members" hidden>
+        <div class="panel-inner members-layout">
+          <div class="members-toolbar">
+            <div class="members-toolbar-left">
+              <h2 class="section-heading">Swarm Roster</h2>
+              <span class="muted-count" id="members-summary-count">0 members</span>
+            </div>
+            <div class="members-toolbar-right">
+              <label class="toggle-check">
+                <input type="checkbox" id="toggle-show-killed" />
+                <span>Show killed <span id="killed-count-label">(0)</span></span>
+              </label>
+              <button type="button" id="btn-toggle-add-member" class="btn btn-primary btn-sm" aria-expanded="false" aria-controls="add-member-drawer">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14"></path><path d="M5 12h14"></path>
+                </svg>
+                <span>Add Member</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Inline Add Member Drawer -->
+          <form id="add-member-drawer" class="card add-member-drawer" hidden>
+            <div class="card-header-row">
+              <h3 class="drawer-title">Add Worker to Swarm</h3>
+              <button type="button" id="btn-close-add-member" class="btn btn-ghost btn-sm">Cancel</button>
+            </div>
+            <div class="form-grid add-member-grid">
+              <div class="field">
+                <label for="add-member-name">Member Handle</label>
+                <input type="text" id="add-member-name" class="text-input" placeholder="e.g. fable-audit" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}" required />
+              </div>
+              <div class="field">
+                <label for="add-member-route">Provider &amp; Model</label>
+                <select id="add-member-route" class="select-input"></select>
+              </div>
+              <div class="field">
+                <label for="add-member-role">Role</label>
+                <input type="text" id="add-member-role" class="text-input" value="worker" placeholder="builder, breaker, verifier..." />
+              </div>
+              <div class="field">
+                <label for="add-member-mode">Mode</label>
+                <select id="add-member-mode" class="select-input">
+                  <option value="write">write (edits allowed)</option>
+                  <option value="read">read (read-only)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="add-member-isolation">Workspace Isolation</label>
+                <select id="add-member-isolation" class="select-input">
+                  <option value="inherit">inherit (shared workspace)</option>
+                  <option value="worktree">worktree (isolated git worktree)</option>
+                </select>
+              </div>
+              <div class="field field-full">
+                <label for="add-member-brief">Assignment Brief</label>
+                <textarea id="add-member-brief" class="textarea-input" rows="2" placeholder="What does this worker own?"></textarea>
+              </div>
+            </div>
+            <div class="drawer-footer">
+              <label class="toggle-check">
+                <input type="checkbox" id="add-member-wake" checked />
+                <span>Post kickoff @mention immediately to wake worker</span>
+              </label>
+              <button type="submit" id="btn-submit-add-member" class="btn btn-primary btn-sm">Add Worker</button>
+            </div>
+          </form>
+
+          <div class="members-grid" id="members-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Graph -->
+      <section id="panel-graph" class="tab-panel tab-panel-graph" role="tabpanel" aria-labelledby="tab-graph" hidden>
+        <div id="graph-host" class="graph-host" aria-label="Interactive swarm communication graph"></div>
+      </section>
+
+      <!-- TAB 5: Raw & Telemetry -->
+      <section id="panel-raw" class="tab-panel" role="tabpanel" aria-labelledby="tab-raw" hidden>
+        <div class="panel-inner raw-layout">
+          <div class="card telemetry-card">
+            <div class="card-header-row">
+              <h2 class="section-heading">Provider Telemetry</h2>
+              <span class="hint-text" id="telemetry-updated-label"></span>
+            </div>
+            <div class="table-scroll">
+              <table class="telemetry-table" id="telemetry-table">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th class="num">Members</th>
+                    <th class="num">Turns</th>
+                    <th class="num">Non-Cached</th>
+                    <th class="num">Cache Read</th>
+                    <th class="num">Output</th>
+                    <th class="num">Total In</th>
+                    <th class="num">Elapsed</th>
+                  </tr>
+                </thead>
+                <tbody id="telemetry-tbody"></tbody>
+                <tfoot id="telemetry-tfoot"></tfoot>
+              </table>
+            </div>
+          </div>
+
+          <div class="card raw-viewer-card">
+            <div class="raw-viewer-header">
+              <div class="segmented-control" role="tablist" aria-label="Raw swarm files" id="raw-subtabs">
+                <button type="button" class="seg-btn" role="tab" aria-selected="true" data-raw-file="members">members.json</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-raw-file="board">board.jsonl</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-raw-file="events">events.jsonl</button>
+              </div>
+              <div class="raw-viewer-actions">
+                <span class="muted-count" id="raw-meta-info"></span>
+                <button type="button" id="btn-raw-refresh" class="btn btn-secondary btn-sm">Refresh</button>
+                <button type="button" id="btn-raw-copy" class="btn btn-secondary btn-sm">Copy</button>
+              </div>
+            </div>
+            <pre class="raw-code-view" id="raw-code-view" tabindex="0"><code>Select a swarm to inspect raw files.</code></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- New Swarm Modal -->
+  <div id="new-swarm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-new-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-new-title" class="modal-title">Launch New Swarm</h2>
+          <p class="modal-subtitle">Choose a coordination pattern, configure your cross-model lineup, and kick off immediately.</p>
+        </div>
+        <button type="button" id="modal-close-btn" class="btn btn-icon" aria-label="Close modal">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <form id="new-swarm-form" class="modal-body">
+        <!-- Preset Cards -->
+        <div class="modal-section">
+          <div class="section-row">
+            <label class="field-section-label">Coordination Pattern</label>
+            <button type="button" id="btn-auto-recommend" class="btn btn-ghost btn-sm" title="Recommend best pattern from your goal description">
+              Auto-recommend from goal
+            </button>
+          </div>
+          <div class="preset-grid" id="preset-grid" role="radiogroup" aria-label="Swarm pattern presets"></div>
+          <div id="recommend-rationale" class="rationale-banner" hidden></div>
+        </div>
+
+        <!-- Goal & Workspace -->
+        <div class="modal-section form-grid modal-meta-grid">
+          <div class="field field-full">
+            <label for="new-swarm-title">Swarm Title</label>
+            <input type="text" id="new-swarm-title" class="text-input" placeholder="e.g. Harden Signed Escrow Engine" maxlength="120" required />
+          </div>
+
+          <div class="field field-full">
+            <label for="new-swarm-goal">Goal &amp; Scope</label>
+            <textarea id="new-swarm-goal" class="textarea-input" rows="3" placeholder="Describe the objective, constraints, and acceptance criteria..."></textarea>
+          </div>
+
+          <div class="field field-wide">
+            <label for="new-swarm-cwd">Workspace Directory</label>
+            <input type="text" id="new-swarm-cwd" class="text-input mono-input" placeholder="Leave blank for server working directory" />
+          </div>
+
+          <div class="field">
+            <label for="new-swarm-rounds">Max Rounds</label>
+            <input type="number" id="new-swarm-rounds" class="text-input" min="1" max="100" value="12" />
+          </div>
+
+          <div class="field">
+            <label for="new-swarm-concurrent">Max Concurrent</label>
+            <input type="number" id="new-swarm-concurrent" class="text-input" min="1" max="16" value="3" />
+          </div>
+        </div>
+
+        <!-- Member Lineup -->
+        <div class="modal-section">
+          <div class="section-row">
+            <label class="field-section-label">Member Lineup <span id="lineup-count-badge" class="muted-count"></span></label>
+            <div class="lineup-controls">
+              <label class="toggle-check">
+                <input type="checkbox" id="new-swarm-use-mock" />
+                <span>Simulate with Mock provider</span>
+              </label>
+              <button type="button" id="btn-add-lineup-row" class="btn btn-secondary btn-sm">+ Add Member</button>
+            </div>
+          </div>
+          <div class="lineup-list" id="lineup-list"></div>
+        </div>
+
+        <div class="modal-footer">
+          <div class="modal-footer-toggles">
+            <label class="toggle-check">
+              <input type="checkbox" id="new-swarm-autostart" checked />
+              <span>Auto-post kickoff brief</span>
+            </label>
+            <label class="toggle-check" title="On by default: sends compact JSON context packets to workers to cut token overhead while keeping board replies readable. Uncheck for smaller local models that prefer verbose prose instructions.">
+              <input type="checkbox" id="new-swarm-compact-packet" checked />
+              <span>Compact AI-to-AI Packets (uncheck for small local models)</span>
+            </label>
+          </div>
+          <div class="modal-footer-actions">
+            <button type="button" id="modal-cancel-btn" class="btn btn-secondary">Cancel</button>
+            <button type="submit" id="modal-launch-btn" class="btn btn-primary">Launch Swarm</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Providers Management Slide-Over Drawer -->
+  <div id="providers-drawer" class="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="providers-drawer-title" hidden>
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h2 id="providers-drawer-title" class="modal-title">Providers &amp; Models</h2>
+          <p class="modal-subtitle">Built-in CLIs &amp; custom entries in <code class="inline-code">~/.cross-swarm/providers.json</code></p>
+        </div>
+        <div class="drawer-header-actions">
+          <button type="button" id="btn-providers-refresh" class="btn btn-secondary btn-sm" title="Re-probe providers and reload config">Refresh</button>
+          <button type="button" id="providers-drawer-close" class="btn btn-icon" aria-label="Close providers drawer">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="drawer-body">
+        <div id="providers-config-error" class="alert-banner" data-level="error" hidden></div>
+
+        <!-- Built-in / Detected Providers -->
+        <section class="drawer-section">
+          <div class="section-row">
+            <h3 class="field-section-label">Built-in &amp; Detected Providers</h3>
+            <span class="muted-count" id="providers-builtin-count"></span>
+          </div>
+          <div class="provider-builtin-grid" id="providers-builtin-grid"></div>
+        </section>
+
+        <!-- Custom Configured Providers -->
+        <section class="drawer-section">
+          <div class="section-row">
+            <h3 class="field-section-label">Configured Custom Providers</h3>
+            <span class="muted-count" id="providers-configured-count"></span>
+          </div>
+          <div class="provider-config-list" id="providers-configured-list"></div>
+        </section>
+
+        <!-- Add / Edit Provider Form -->
+        <section class="drawer-section">
+          <form id="provider-form" class="card provider-form-card" novalidate>
+            <div class="card-header-row">
+              <h3 class="drawer-title" id="provider-form-title">Add Custom Provider</h3>
+              <button type="button" id="btn-provider-form-reset" class="btn btn-ghost btn-sm" hidden>Cancel Edit</button>
+            </div>
+
+            <div class="provider-presets-wrap">
+              <span class="filter-label">Quick Presets</span>
+              <div class="provider-preset-chips" id="provider-presets">
+                <button type="button" class="mention-chip-btn" data-provider-preset="brutal-kimi">Brutal AI · Kimi K3</button>
+                <button type="button" class="mention-chip-btn" data-provider-preset="ollama">Ollama</button>
+                <button type="button" class="mention-chip-btn" data-provider-preset="lmstudio">LM Studio</button>
+                <button type="button" class="mention-chip-btn" data-provider-preset="openrouter">OpenRouter</button>
+                <button type="button" class="mention-chip-btn" data-provider-preset="vllm">vLLM</button>
+                <button type="button" class="mention-chip-btn" data-provider-preset="custom-cli">Custom CLI</button>
+              </div>
+            </div>
+
+            <div class="segmented-control provider-type-control" role="tablist" aria-label="Provider type" id="provider-type-tabs">
+              <button type="button" class="seg-btn" role="tab" aria-selected="true" data-provider-type="openai">OpenAI-Compatible API</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-provider-type="cli">Custom CLI</button>
+            </div>
+
+            <div class="form-grid provider-form-grid">
+              <div class="field">
+                <label for="prov-id">Provider ID</label>
+                <input type="text" id="prov-id" class="text-input mono-input" placeholder="e.g. brutal-kimi, ollama" pattern="[a-z][a-z0-9-]{0,39}" maxlength="40" required />
+              </div>
+              <div class="field">
+                <label for="prov-label">Display Label</label>
+                <input type="text" id="prov-label" class="text-input" placeholder="e.g. Brutal AI · Kimi K3" maxlength="80" required />
+              </div>
+              <div class="field field-full">
+                <label for="prov-model">Default Model</label>
+                <input type="text" id="prov-model" class="text-input mono-input" placeholder="e.g. kimi-k3-abliterated or qwen3:32b" maxlength="160" required />
+              </div>
+            </div>
+
+            <!-- OpenAI-compatible API fields -->
+            <div id="prov-openai-fields" class="form-grid provider-form-grid">
+              <div class="field field-full">
+                <label for="prov-base-url">Base URL</label>
+                <input type="url" id="prov-base-url" class="text-input mono-input" placeholder="https://api.example.com/v1 or http://127.0.0.1:11434/v1" />
+              </div>
+              <div class="field field-full">
+                <label for="prov-api-key-env">API Key Environment Variable Name</label>
+                <input type="text" id="prov-api-key-env" class="text-input mono-input" placeholder="e.g. CROSS_SWARM_PROVIDER_BRUTAL_API_KEY (blank for keyless local)" autocomplete="off" spellcheck="false" />
+                <span class="provider-security-note">Security: stores an env-var <strong>name</strong> only matching <code class="inline-code">CROSS_SWARM_PROVIDER_&lt;NAME&gt;_API_KEY</code> (never raw keys). Restart the daemon after setting new env vars.</span>
+              </div>
+            </div>
+
+            <!-- Custom CLI fields -->
+            <div id="prov-cli-fields" class="form-grid provider-form-grid" hidden>
+              <div class="field">
+                <label for="prov-command">CLI Command</label>
+                <input type="text" id="prov-command" class="text-input mono-input" placeholder="e.g. grok, gemini, my-agent" />
+              </div>
+              <div class="field">
+                <label for="prov-mode">Mode Label</label>
+                <select id="prov-mode" class="select-input">
+                  <option value="write">write (edits allowed)</option>
+                  <option value="read">read (advisory label only)</option>
+                </select>
+              </div>
+              <div class="field field-full">
+                <label for="prov-args">Arguments (one per line or space-separated)</label>
+                <textarea id="prov-args" class="textarea-input mono-input" rows="2" placeholder="--non-interactive&#10;--model&#10;{model}"></textarea>
+                <span class="hint-text">Sent as <code class="inline-code">args: string[]</code> (<code class="inline-code">{model}</code> expands as a standalone arg; prompt sent via stdin). Note: <code class="inline-code">mode: "read"</code> is an advisory label — Cross-Swarm does not OS-sandbox custom CLI executables.</span>
+              </div>
+            </div>
+
+            <div id="provider-form-error" class="member-error-box" hidden></div>
+
+            <div class="drawer-footer">
+              <span class="hint-text" id="provider-form-status">Saved via POST /api/custom-providers</span>
+              <button type="submit" id="btn-provider-save" class="btn btn-primary btn-sm">Save Provider</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="./graph.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

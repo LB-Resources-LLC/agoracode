@@ -1,0 +1,50 @@
+{
+  "name": "cross-swarm",
+  "version": "3.1.0",
+  "license": "Apache-2.0",
+  "author": "LB Resources",
+  "homepage": "https://github.com/LB-Resources-LLC/cross-swarm",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LB-Resources-LLC/cross-swarm.git"
+  },
+  "bugs": {
+    "url": "https://github.com/LB-Resources-LLC/cross-swarm/issues"
+  },
+  "type": "module",
+  "description": "Zero-dependency, provider-agnostic real-time peer-to-peer multi-LLM swarm daemon, stdio MCP server, and visual board.",
+  "keywords": [
+    "ai",
+    "llm",
+    "multi-agent",
+    "swarm",
+    "mcp",
+    "claude",
+    "codex",
+    "gemini",
+    "grok",
+    "ollama",
+    "openai-compatible"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "cross-swarm": "./src/cli.mjs"
+  },
+  "files": [
+    "src/",
+    "ui/",
+    "scripts/",
+    "README.md",
+    "ARCHITECTURE.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node src/cli.mjs serve",
+    "mcp": "node src/mcp_server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
