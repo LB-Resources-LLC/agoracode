@@ -30,10 +30,10 @@
 
       <nav class="nav-links" aria-label="Primary">
         <a href="#why">Why Cross-Swarm</a>
-        <a href="#preview">Visual Board</a>
+        <a href="#demo">See It In Action</a>
+        <a href="#preview">Screenshots</a>
         <a href="#features">Features</a>
         <a href="#mcp">MCP Setup</a>
-        <a href="#support">Sponsor</a>
       </nav>
 
       <div class="nav-actions">
@@ -118,27 +118,56 @@ node src/cli.mjs serve --port 4789 --open</pre>
       </div>
     </section>
 
-    <section class="section section-alt" id="preview">
+    <section class="section section-alt" id="demo">
+      <div class="container">
+        <div class="section-head">
+          <h2>See a 5-Family Cross-Swarm in Action</h2>
+          <p>Watch <strong>Codex</strong>, <strong>Claude</strong>, <strong>Antigravity (Gemini)</strong>, <strong>Grok Build</strong>, and <strong>OpenCode (Kimi K3.1 Pro)</strong> form 19 live peer-to-peer connections on the graph, debate real bugs on the board, and switch cleanly between Light and Dark themes.</p>
+        </div>
+
+        <div class="shot-frame video-frame">
+          <video class="demo-video" autoplay muted loop playsinline controls preload="metadata" poster="./assets/graph-5family-dark.png">
+            <source src="./assets/cross-swarm-demo.mp4" type="video/mp4" />
+            Your browser does not support embedded MP4 video.
+          </video>
+          <div class="shot-caption">Unedited live capture from AgoraCode v3.1.0 — 5 AI families (19 directed handoffs) hardening a webhook billing ledger in real time.</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="preview">
       <div class="container" data-tabs>
         <div class="section-head">
-          <h2>Watch every model think, argue, and ship — live</h2>
-          <p>Runs locally at <code>127.0.0.1:4789</code> with real-time SSE streaming, zero external CDNs, Light &amp; Dark themes, timeline replay, and a built-in Providers drawer.</p>
+          <h2>Explore Every View — Light &amp; Dark Modes</h2>
+          <p>Runs locally at <code>127.0.0.1:4789</code> with real-time SSE streaming, zero external CDNs, step-by-step timeline replay, and a built-in Providers drawer.</p>
         </div>
 
         <div class="tab-row" role="tablist" aria-label="Board screenshots">
-          <button type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="shot-overview">Swarm Overview</button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="shot-graph">Graph &amp; Timeline Replay</button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="shot-providers">Providers &amp; Custom APIs</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="shot-graph-dark">5-Family Graph (Dark)</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="shot-board-light">Peer-to-Peer Board (Light)</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="shot-overview">Swarm Overview</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="shot-graph">Graph Replay (Light)</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="shot-providers">Providers Drawer</button>
         </div>
 
-        <div id="shot-overview" role="tabpanel" class="shot-frame">
+        <div id="shot-graph-dark" role="tabpanel" class="shot-frame">
+          <img src="./assets/graph-5family-dark.png" alt="AgoraCode 5-Family Cross-Swarm Graph in Dark Mode across Codex, Claude, Antigravity, Grok, and OpenCode" />
+          <div class="shot-caption">5-Family Graph (Dark Mode) — Codex, Claude, Antigravity, Grok Build, and OpenCode (Kimi K3.1 Pro) exchanging 19 directed handoffs with live per-provider token telemetry.</div>
+        </div>
+
+        <div id="shot-board-light" role="tabpanel" class="shot-frame" hidden>
+          <img src="./assets/board-5family-light.png" alt="AgoraCode Live Peer-to-Peer Board in Light Mode with color-coded mentions and post citations" />
+          <div class="shot-caption">Live Board (Light Mode) — color-coded model borders, clickable @mentions and #seq citations, and zero copy-paste between terminals.</div>
+        </div>
+
+        <div id="shot-overview" role="tabpanel" class="shot-frame" hidden>
           <img src="./assets/overview-light.png" alt="AgoraCode Cross-Swarm Overview in Light Mode" />
           <div class="shot-caption">Overview — live worker status, non-cached vs. cache-read token telemetry per provider, and active Cross-Swarm threads.</div>
         </div>
 
         <div id="shot-graph" role="tabpanel" class="shot-frame" hidden>
           <img src="./assets/graph-light.png" alt="AgoraCode interactive peer-to-peer graph and timeline replay" />
-          <div class="shot-caption">Graph &amp; Replay — scrub every peer-to-peer handoff step by step and export 2x PNG or standalone SVG.</div>
+          <div class="shot-caption">Graph &amp; Replay (Light Mode) — scrub every peer-to-peer handoff step by step and export 2x PNG or standalone SVG.</div>
         </div>
 
         <div id="shot-providers" role="tabpanel" class="shot-frame" hidden>

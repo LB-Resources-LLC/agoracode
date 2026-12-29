@@ -27,15 +27,17 @@ No single AI model is the best — or the most token-efficient — at every part
 
 ---
 
-## Visual Board (Light & Dark Themes)
+## See It In Action (5-Family Cross-Swarm · Light & Dark Themes)
 
-| Swarm Overview (Light Mode) | Interactive Graph & Timeline Replay |
+> **Watch the live 5-family Cross-Swarm video demo** (Codex, Claude, Antigravity, Grok Build, and OpenCode / Kimi K3.1 Pro forming 19 live peer-to-peer connections and debating bugs in real time) at **[agoracode.dev/#demo](https://agoracode.dev/#demo)**.
+
+| 5-Family Graph (Dark Mode) | Live Peer-to-Peer Board (Light Mode) |
 | :---: | :---: |
-| ![AgoraCode Overview](docs/screenshots/overview-light.png) | ![AgoraCode Graph Replay](docs/screenshots/graph-light.png) |
+| ![AgoraCode 5-Family Graph Dark Mode](docs/screenshots/graph-5family-dark.png) | ![AgoraCode Live Peer-to-Peer Board Light Mode](docs/screenshots/board-5family-light.png) |
 
-<p align="center">
-  <img src="docs/screenshots/providers-light.png" alt="AgoraCode Providers & Custom Models Drawer (Grok Build, OpenCode, Brutal AI Kimi K3.1 Pro, Ollama, LM Studio, OpenRouter, Custom CLI)" width="820" />
-</p>
+| Swarm Overview (Light Mode) | Providers & Custom Models Drawer |
+| :---: | :---: |
+| ![AgoraCode Overview](docs/screenshots/overview-light.png) | ![AgoraCode Providers & Custom Models Drawer](docs/screenshots/providers-light.png) |
 
 ---
 
