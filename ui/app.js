@@ -3,13 +3,23 @@
    Integrates with /api/* REST + SSE endpoints and window.CrossSwarmGraph
    ========================================================================== */
 
+
+import "./graph.js";
+import {
+  buildBlindIdentityMap as createBlindMap, escapeHtml, formatMessageBody,
+  formatMessagePreview, getBoardChannels, getCandidatePresentation,
+} from "./board-presentation.js";
+
 (() => {
   "use strict";
 
   const THEME_STORAGE_KEY = "cross-swarm-theme";
   const SWARM_STORAGE_KEY = "cross-swarm-active-id";
-  const LONG_POST_CHARS = 580;
-  const LONG_POST_LINES = 10;
+  const DENSITY_STORAGE_KEY = "cross-swarm-inspector-mode";
+  const LONG_POST_CHARS = 2200;
+  const LONG_POST_LINES = 24;
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const scrollBehavior = () => reducedMotion.matches ? "auto" : "smooth";
   const GROUP_WINDOW_MS = 5 * 60 * 1000;
   const POLL_INTERVAL_MS = 3000;
   const TABS = ["overview", "board", "members", "graph", "raw"];
@@ -112,7 +122,9 @@
     swarms: [],
     activeSwarmId: null,
     snapshot: null,
-    activeTab: "overview",
+    activeTab: "board",
+    advanced: false,
+    inspectOnce: false,
 
     // SSE + fallback polling
     sse: null,
@@ -125,18 +137,23 @@
     // Board state
     boardSearch: "",
     boardChannel: "",
+    sendChannel: "main",
+    drafts: new Map(),
+    sendingDrafts: new Set(),
+    sendChannelBySwarm: new Map(),
+    boardRenderKey: "",
     boardMemberFilters: new Set(),
     boardFiltersOpen: false,
     followLatest: true,
     unseenCount: 0,
     expandedSeqs: new Set(),
-    lastChipSig: "",
     lastFilterSig: "",
     lastSwarmSelectSig: "",
     globalAlerts: [],
 
     // Sealed / Blind / Bake-Off state
     blindModeBySwarm: new Map(),
+    blindAliasesBySwarm: new Map(),
     pendingReveal: false,
     revealingSwarm: false,
     bakeoffReport: null,
@@ -146,12 +163,12 @@
     bakeoffEvaluating: false,
     bakeoffExpandedDiffs: new Set(),
     pendingApplyKey: null,
-    pendingApplyTimer: null,
+    bakeoffRequest: null,
+    applyingBakeoffs: new Set(),
 
     // Members & GC state
     showKilled: false,
-    expandedLogs: new Set(),
-    pendingKills: new Map(),
+    pendingRemoval: null,
     addDrawerOpen: false,
     addMemberAllowMcp: new Set(),
     gcDrawerOpen: false,
@@ -174,6 +191,8 @@
     launchMode: "standard",
     selectedPatternId: "maker_breaker",
     modalLineup: [],
+    launchDrafts: new Map(),
+    launchSubstitutions: [],
     lastFocusBeforeModal: null,
 
     // Providers Management Drawer state
@@ -198,12 +217,19 @@
 
   const dom = {
     swarmSelect: $("swarm-select"),
+    swarmSwitcher: $("swarm-switcher"),
+    swarmSearch: $("swarm-search"),
+    swarmStatusFilter: $("swarm-status-filter"),
+    swarmPickerList: $("swarm-picker-list"),
+    chromeMore: $("chrome-more"),
+    btnDensity: $("btn-density"),
+    btnDensityMenu: $("btn-density-menu"),
+    btnMobilePause: $("btn-mobile-pause"),
+    blindNotice: $("blind-notice"),
     titleEditor: $("title-editor"),
     swarmTitleBtn: $("swarm-title-btn"),
     swarmTitleText: $("swarm-title-text"),
     swarmTitleInput: $("swarm-title-input"),
-    ssePill: $("sse-pill"),
-    sseLabel: $("sse-pill")?.querySelector(".sse-label"),
     btnPauseResume: $("btn-pause-resume"),
     btnProviders: $("btn-providers"),
     providersCountBadge: $("providers-count-badge"),
@@ -211,19 +237,11 @@
     btnNewSwarm: $("btn-new-swarm"),
     btnTheme: $("btn-theme"),
 
-    usagePills: $("usage-pills"),
-    usageMeta: $("usage-meta"),
     providerAlertBanner: $("provider-alert-banner"),
 
     tablist: $("main-tablist"),
     tabButtons: Array.from(document.querySelectorAll('#main-tablist [role="tab"]')),
-    badges: {
-      overview: $("badge-overview"),
-      board: $("badge-board"),
-      members: $("badge-members"),
-      graph: $("badge-graph"),
-      raw: $("badge-raw"),
-    },
+    overviewBadge: $("badge-overview"),
     panels: {
       overview: $("panel-overview"),
       board: $("panel-board"),
@@ -243,12 +261,7 @@
     overviewAlerts: $("overview-alerts"),
     overviewBakeoff: $("overview-bakeoff"),
     overviewWorkers: $("overview-workers-section"),
-    overviewThreads: $("overview-threads-section"),
-    overviewComposerCard: $("overview-composer-card"),
-    overviewSealedHint: $("overview-sealed-hint"),
-    overviewMentionChips: $("overview-mention-chips"),
-    overviewComposerInput: $("overview-composer-input"),
-    overviewComposerSend: $("overview-composer-send"),
+    overviewLatest: $("overview-latest"),
 
     // Board
     boardSearch: $("board-search"),
@@ -260,13 +273,14 @@
     boardClearFilters: $("board-clear-filters"),
     boardBlindBtn: $("board-blind-btn"),
     boardRevealBtn: $("board-reveal-btn"),
-    boardFollowBtn: $("board-follow-btn"),
+    boardGoal: $("board-goal"),
     boardFeed: $("board-feed"),
     btnJumpLatest: $("btn-jump-latest"),
     jumpLatestLabel: $("jump-latest-label"),
     boardSealedHint: $("board-sealed-hint"),
-    boardMentionChips: $("board-mention-chips"),
+    mentionSuggestions: $("board-mention-suggestions"),
     boardTargetChannel: $("board-target-channel"),
+    boardSendTarget: $("board-send-target"),
     boardComposerInput: $("board-composer-input"),
     boardComposerSend: $("board-composer-send"),
 
@@ -338,7 +352,8 @@
     newSwarmUseMock: $("new-swarm-use-mock"),
     newSwarmAutostart: $("new-swarm-autostart"),
     newSwarmCompactPacket: $("new-swarm-compact-packet"),
-    lineupCountBadge: $("lineup-count-badge"),
+    launchSettingsSummary: $("launch-settings-summary"),
+    launchRouteSummary: $("launch-route-summary"),
     lineupGuardrailNote: $("lineup-guardrail-note"),
     btnAddLineupRow: $("btn-add-lineup-row"),
     lineupList: $("lineup-list"),
@@ -348,10 +363,7 @@
     providersDrawerClose: $("providers-drawer-close"),
     btnProvidersRefresh: $("btn-providers-refresh"),
     providersConfigError: $("providers-config-error"),
-    providersBuiltinCount: $("providers-builtin-count"),
-    providersBuiltinGrid: $("providers-builtin-grid"),
-    providersConfiguredCount: $("providers-configured-count"),
-    providersConfiguredList: $("providers-configured-list"),
+    providersList: $("providers-list"),
     providerForm: $("provider-form"),
     providerFormTitle: $("provider-form-title"),
     btnProviderFormReset: $("btn-provider-form-reset"),
@@ -377,13 +389,26 @@
   // --------------------------------------------------------------------------
   // Utilities & XSS-Safe Escaping
   // --------------------------------------------------------------------------
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#x27;");
+  // Reuse rendered controls across unchanged updates and keep open row details.
+  const renderedHtml = new WeakMap();
+  function setHtml(element, html) {
+    if (!element || renderedHtml.get(element) === html) return;
+    let focused = document.activeElement;
+    const attributes = focused && element.contains(focused)
+      ? Array.from(focused.attributes).filter(({ name }) => name.startsWith("data-") || name === "id")
+      : [];
+    const openKeys = Array.from(element.querySelectorAll("details[open][data-preserve-key]"), (node) => node.dataset.preserveKey);
+    element.innerHTML = html;
+    renderedHtml.set(element, html);
+    for (const key of openKeys) {
+      const details = element.querySelector(`[data-preserve-key="${CSS.escape(key)}"]`);
+      if (details) details.open = true;
+    }
+    if (attributes.length) {
+      const selector = attributes.map(({ name, value }) => `[${name}="${CSS.escape(value)}"]`).join("");
+      focused = element.querySelector(selector);
+      if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+    }
   }
 
   function providerMeta(provider) {
@@ -690,7 +715,8 @@
     ) || null;
   }
 
-  function renderCapabilityBadgesHtml(providerId) {
+  function renderCapabilityBadgesHtml(providerId, available = true) {
+    if (!available) return "";
     const caps = getProviderCapabilities(providerId);
     const pills = [];
     if (caps.chat_only) {
@@ -732,7 +758,7 @@
             ? `Read-safe MCP profile "${id}"`
             : `Write-mode MCP profile "${id}"`;
         return `<label class="mcp-chip-check${disabled ? " is-disabled" : ""}" title="${escapeHtml(title)}">
-          <input type="checkbox" value="${escapeHtml(id)}" ${contextAttr}${checked ? " checked" : ""}${disabled ? " disabled" : ""} />
+          <input type="checkbox" name="worker-mcp" value="${escapeHtml(id)}" ${contextAttr}${checked ? " checked" : ""}${disabled ? " disabled" : ""} />
           <span>${escapeHtml(id)}</span>
           <span class="pill">${readSafe ? "read-safe" : "write-only"}</span>
         </label>`;
@@ -751,53 +777,40 @@
     return Boolean(state.bakeoff);
   }
 
-  function stableBlindHash(str) {
-    let h = 2166136261;
-    for (let i = 0; i < str.length; i++) {
-      h ^= str.charCodeAt(i);
-      h = Math.imul(h, 16777619);
+
+  function blindAliasesFor(swarmId) {
+    if (!app.blindAliasesBySwarm.has(swarmId)) {
+      app.blindAliasesBySwarm.set(swarmId, { members: new Map(), channels: new Map() });
     }
-    return h >>> 0;
+    return app.blindAliasesBySwarm.get(swarmId);
   }
 
   function buildBlindIdentityMap(state) {
-    const toBlind = new Map();
-    const toReal = new Map();
-    if (!state?.members) return { toBlind, toReal };
-    const workers = Object.values(state.members)
-      .filter((m) => m && m.name !== "coordinator" && m.provider !== "human")
-      .map((m) => m.name)
-      .sort((a, b) => {
-        const ha = stableBlindHash(`${state.id || ""}:${a}`);
-        const hb = stableBlindHash(`${state.id || ""}:${b}`);
-        return ha - hb || a.localeCompare(b);
-      });
-    workers.forEach((name, idx) => {
-      const alias = `Candidate ${idx < 26 ? String.fromCharCode(65 + idx) : idx + 1}`;
-      toBlind.set(name, alias);
-      toReal.set(alias, name);
-    });
-    return { toBlind, toReal };
+    const providers = Object.fromEntries(Object.values(state?.members || {}).map(({ provider }) => [
+      provider, [providerMeta(provider).label, providerMeta(provider).short],
+    ]));
+    return createBlindMap(state, app.snapshot?.blind_aliases || [], providers, blindAliasesFor(state.id).members);
   }
 
   function displayMemberName(name, state, blindMap) {
-    if (!blindMap || !isBlindModeActive(state)) return name;
-    return blindMap.toBlind.get(name) || name;
+    if (!blindMap) return name;
+    return blindMap.toBlind.get(name) ?? (
+      name === "coordinator" || name === "system" || state?.members?.[name]?.provider === "human" ? name : "Candidate"
+    );
   }
 
   function maskTextForBlind(text, blindMap) {
-    let out = String(text || "");
-    if (!blindMap || blindMap.toBlind.size === 0) return out;
-    const names = [...blindMap.toBlind.keys()].sort((a, b) => b.length - a.length);
-    for (const real of names) {
-      const alias = blindMap.toBlind.get(real);
-      const escaped = real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const atRe = new RegExp(`(^|[^A-Za-z0-9_@])@${escaped}(?![A-Za-z0-9_-])`, "gi");
-      out = out.replace(atRe, `$1@${alias}`);
-      const bareRe = new RegExp(`(^|[^A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, "gi");
-      out = out.replace(bareRe, `$1${alias}`);
-    }
-    return out;
+    const value = String(text ?? "");
+    return blindMap ? blindMap.mask(value) : value;
+  }
+
+  function advancedDetails(state = app.snapshot?.state) {
+    return app.advanced && !isBlindModeActive(state);
+  }
+
+  function providerDot(provider, blind = false, alias = "Identity hidden") {
+    const label = blind ? alias : providerMeta(provider).label;
+    return `<span class="provider-dot" role="img" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" data-provider="${escapeHtml(blind ? "neutral" : provider)}"${blind ? "" : providerStyleAttr(provider)}></span>`;
   }
 
   function formatDiffHtml(patchText) {
@@ -947,7 +960,12 @@
       // Adopt Antigravity sidecar CSS custom properties automatically
       applyTheme(null, false);
     } else {
-      applyTheme("dark", false);
+      const systemTheme = window.matchMedia("(prefers-color-scheme: light)");
+      const update = () => applyTheme(systemTheme.matches ? "light" : "dark");
+      update();
+      systemTheme.addEventListener("change", () => {
+        if (!localStorage.getItem(THEME_STORAGE_KEY)) update();
+      });
     }
   }
 
@@ -961,17 +979,7 @@
   // --------------------------------------------------------------------------
   function setSseState(state) {
     app.sseState = state;
-    if (!dom.ssePill || !dom.sseLabel) return;
-    dom.ssePill.dataset.state = state;
-    const labels = {
-      idle: "Idle",
-      connecting: "Connecting",
-      connected: "Live",
-      reconnecting: "Reconnecting",
-      polling: "Polling",
-      error: "Offline",
-    };
-    dom.sseLabel.textContent = labels[state] || state;
+    renderProviderAlertBanner();
   }
 
   function closeStream() {
@@ -1117,6 +1125,7 @@
       idle: snap.idle !== undefined ? Boolean(snap.idle) : true,
       queue_length: Number(snap.queue_length) || 0,
       bakeoff_report: snap.bakeoff_report ?? null,
+      blind_aliases: snap.blind_aliases ?? null,
     };
     app.rawStale = true;
     if (snap.state?.phase !== "sealed") {
@@ -1184,7 +1193,6 @@
 
     syncSwarmSummaryFromState(app.snapshot.state, app.snapshot.head);
     renderChrome();
-    renderUsageStrip();
     renderTabBadges();
     renderOverview();
     renderBoard(true);
@@ -1222,9 +1230,9 @@
 
     syncSwarmSummaryFromState(app.snapshot.state, app.snapshot.head);
     renderChrome();
-    renderUsageStrip();
     renderTabBadges();
     renderOverview();
+    renderBoard();
     renderMembers();
     renderTelemetry();
     updateGraphView();
@@ -1273,11 +1281,11 @@
     }
 
     let patchedMember = false;
-    const mActEl = dom.membersGrid?.querySelector(
+    const mActEls = dom.membersGrid.querySelectorAll(
       `[data-member-activity="${CSS.escape(memberName)}"]`,
     );
-    if (mActEl && prevStatus === "working" && member.activity) {
-      mActEl.textContent = member.activity;
+    if (mActEls.length && prevStatus === "working" && member.activity) {
+      for (const element of mActEls) element.textContent = member.activity;
       patchedMember = true;
       const logCountEl = dom.membersGrid?.querySelector(
         `[data-member-log-count="${CSS.escape(memberName)}"]`,
@@ -1323,7 +1331,6 @@
     syncSwarmSummaryFromState(app.snapshot.state, app.snapshot.head);
     renderChrome();
     renderProviderAlertBanner();
-    renderUsageStrip();
     renderTabBadges();
     renderOverview();
     renderBoard(false);
@@ -1340,7 +1347,6 @@
       showToast(payload.alert.message || "Provider alert triggered.", "error", 9000);
     }
     renderProviderAlertBanner();
-    renderUsageStrip();
     renderTabBadges();
     renderOverview();
     renderMembers();
@@ -1378,234 +1384,140 @@
   // --------------------------------------------------------------------------
   // Top Chrome & Usage Strip Rendering
   // --------------------------------------------------------------------------
-  function renderSwarmSelect() {
-    if (!dom.swarmSelect) return;
-    if (document.activeElement === dom.swarmSelect) return;
-    if (app.swarms.length === 0) {
-      if (app.lastSwarmSelectSig !== "__empty__") {
-        app.lastSwarmSelectSig = "__empty__";
-        dom.swarmSelect.innerHTML = '<option value="">No swarms yet</option>';
-        dom.swarmSelect.disabled = true;
-      }
-      return;
+  function renderSwarmPicker() {
+    const query = dom.swarmSearch.value.trim().toLowerCase();
+    const filter = dom.swarmStatusFilter.value;
+    const state = app.snapshot?.state;
+    const blindMap = isBlindModeActive(state) ? buildBlindIdentityMap(state) : null;
+    const choices = app.swarms.filter((swarm) => {
+      const matchesStatus = filter === "all" ||
+        (filter === "bakeoff" ? swarm.bakeoff : filter === "idle" ? (swarm.idle ?? swarm.status === "idle") : swarm.status === "running" && !swarm.idle);
+      const title = maskTextForBlind(swarm.title || swarm.id, blindMap);
+      return matchesStatus && (!query || `${title} ${swarm.id}`.toLowerCase().includes(query));
+    });
+    const html = choices.map((swarm) => {
+      const current = swarm.id === app.activeSwarmId;
+      const title = maskTextForBlind(swarm.title || swarm.id, blindMap);
+      const status = swarm.idle && swarm.status === "running" ? "Idle" : swarmStatus(swarm);
+      return `<button type="button" data-swarm-id="${escapeHtml(swarm.id)}"${current ? ' aria-current="true"' : ""}>
+        <span>${escapeHtml(title)}</span>
+        <span class="picker-status">${swarm.bakeoff ? "Bake-Off · " : ""}${escapeHtml(status)}</span>
+      </button>`;
+    }).join("") || '<p class="hint-text">No matching swarms.</p>';
+    if (dom.swarmPickerList.innerHTML !== html) {
+      const focusedId = document.activeElement?.dataset?.swarmId;
+      dom.swarmPickerList.innerHTML = html;
+      if (focusedId) dom.swarmPickerList.querySelector(`[data-swarm-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
     }
-    const sig =
-      `${app.activeSwarmId || ""}|` +
-      app.swarms
-        .map((s) => `${s.id}:${s.title}:${s.status}:${s.phase || ""}:${s.bakeoff ? 1 : 0}:${s.alert_count || 0}`)
-        .join(";");
-    if (sig === app.lastSwarmSelectSig) return;
-    app.lastSwarmSelectSig = sig;
-    dom.swarmSelect.disabled = false;
-    dom.swarmSelect.innerHTML = app.swarms
-      .map((s) => {
-        const selected = s.id === app.activeSwarmId ? " selected" : "";
-        const alertPrefix = s.alert_count > 0 ? "⚠ " : "";
-        const modeTag = s.bakeoff ? "[Bake-Off] " : s.phase === "sealed" ? "[Sealed] " : "";
-        const label = `${alertPrefix}${modeTag}${s.title || s.id} (${s.status || "idle"})`;
-        return `<option value="${escapeHtml(s.id)}"${selected}>${escapeHtml(label)}</option>`;
-      })
-      .join("");
+  }
+
+  function renderSwarmSelect() {
+    const state = app.snapshot?.state;
+    const blindMap = isBlindModeActive(state) ? buildBlindIdentityMap(state) : null;
+    const selected = app.swarms.find(({ id }) => id === app.activeSwarmId);
+    dom.swarmTitleText.textContent = maskTextForBlind(selected?.title || state?.title || "Choose a swarm", blindMap);
+    const options = app.swarms.map(({ id, title }) => [id, maskTextForBlind(title || id, blindMap)]);
+    const sig = JSON.stringify(options);
+    if (sig !== app.lastSwarmSelectSig) {
+      app.lastSwarmSelectSig = sig;
+      dom.swarmSelect.innerHTML = options.map(([id, title]) => `<option value="${escapeHtml(id)}">${escapeHtml(title)}</option>`).join("");
+    }
+    dom.swarmSelect.value = app.activeSwarmId || "";
+    dom.swarmSelect.disabled = !app.swarms.length;
+    if (dom.swarmSwitcher.open) renderSwarmPicker();
+  }
+
+  function swarmStatus(state) {
+    if (state.paused) return "Paused";
+    const status = state.status || "idle";
+    return status[0].toUpperCase() + status.slice(1);
   }
 
   function renderProviderAlertBanner() {
-    if (!dom.providerAlertBanner) return;
-    const activeId = app.snapshot?.state?.id || null;
-    const activeSwarmAlerts = (app.snapshot?.state?.alerts || [])
-      .filter((a) => !a.acknowledged)
-      .map((a) => ({
-        ...a,
-        swarm_id: activeId,
-        swarm_title: app.snapshot?.state?.title || activeId,
-      }));
-    const alerts = activeSwarmAlerts.length
-      ? activeSwarmAlerts
-      : (app.globalAlerts || []).filter((a) => !a.acknowledged);
-
-    if (alerts.length === 0) {
-      dom.providerAlertBanner.hidden = true;
-      dom.providerAlertBanner.innerHTML = "";
-      return;
-    }
-
-    dom.providerAlertBanner.hidden = false;
-    const dismissAllHtml =
-      alerts.length > 1
-        ? `<div class="provider-alert-item provider-alert-summary">
-            <div class="provider-alert-main">
-              <span class="provider-alert-badge">Alerts (${escapeHtml(String(alerts.length))})</span>
-              <span>${escapeHtml(String(alerts.length))} active provider alerts across swarms.</span>
-            </div>
-            <div class="provider-alert-actions">
-              <button type="button" class="btn btn-secondary btn-sm" data-ack-all="true">Dismiss All</button>
-            </div>
-          </div>`
+    const state = app.snapshot?.state;
+    const blind = isBlindModeActive(state);
+    const activeAlert = (state?.alerts || []).find((alert) => !alert.acknowledged);
+    const globalAlert = blind ? null : app.globalAlerts.find((alert) => !alert.acknowledged);
+    const alert = activeAlert || globalAlert;
+    const alertSwarm = activeAlert ? state.id : globalAlert?.swarm_id;
+    let label = "";
+    let detail = "";
+    let action = "";
+    if (state?.paused || state?.status === "paused") label = "Paused";
+    if (["reconnecting", "polling"].includes(app.sseState)) label = "Reconnecting";
+    if (app.sseState === "error") label = "Offline";
+    if (alert) {
+      label = alert.auto_failed_over ? "Failover" : "Error";
+      detail = blind ? "" : alert.message || "";
+      action = alertSwarm
+        ? `<button type="button" class="btn btn-ghost btn-sm" data-ack-alert="${escapeHtml(alert.id)}" data-ack-swarm="${escapeHtml(alertSwarm)}">Dismiss</button>`
         : "";
-    dom.providerAlertBanner.innerHTML =
-      dismissAllHtml +
-      alerts
-        .map((a) => {
-          const badge = a.auto_failed_over ? "Auto-Failover" : "Provider Alert";
-          const isOtherSwarm = Boolean(a.swarm_id && activeId && a.swarm_id !== activeId);
-          const sourceBadge = isOtherSwarm
-            ? `<span class="pill" title="Alert from another swarm (${escapeHtml(a.swarm_id)})">From: ${escapeHtml(a.swarm_title || a.swarm_id)}</span>`
-            : "";
-          const costBadge =
-            a.cost_delta === "higher"
-              ? '<span class="provider-alert-cost-higher">Higher Cost Tier</span>'
-              : "";
-          const cmdHtml = a.fix_command
-            ? `<code class="provider-alert-cmd">${escapeHtml(a.fix_command)}</code>`
-            : "";
-          const copyBtn = a.fix_command
-            ? `<button type="button" class="btn btn-secondary btn-sm" data-copy-cmd="${escapeHtml(a.fix_command)}">Copy Fix</button>`
-            : "";
-          const ackBtn = a.swarm_id
-            ? `<button type="button" class="btn btn-secondary btn-sm" data-ack-alert="${escapeHtml(a.id || "")}" data-ack-swarm="${escapeHtml(a.swarm_id)}">Dismiss</button>`
-            : "";
-          return `<div class="provider-alert-item">
-          <div class="provider-alert-main">
-            <span class="provider-alert-badge">${escapeHtml(badge)}</span>
-            ${sourceBadge}
-            ${costBadge}
-            <span>${escapeHtml(a.message || `${a.provider} error`)}</span>
-            ${cmdHtml}
-          </div>
-          <div class="provider-alert-actions">
-            ${copyBtn}
-            ${ackBtn}
-          </div>
-        </div>`;
-        })
-        .join("");
+      if (alert.fix_command && advancedDetails(state)) {
+        action = `<button type="button" class="btn btn-ghost btn-sm" data-copy-cmd="${escapeHtml(alert.fix_command)}">Copy fix</button>` + action;
+      }
+    }
+    dom.providerAlertBanner.hidden = !label;
+    const html = label ? `<div class="provider-alert-item"><strong>${label}</strong>
+      ${detail ? `<span class="provider-alert-detail">${escapeHtml(detail)}</span>` : ""}${action}</div>` : "";
+    if (dom.providerAlertBanner.innerHTML !== html) dom.providerAlertBanner.innerHTML = html;
+  }
+
+  function updateTabVisibility() {
+    $("tab-raw").hidden = !advancedDetails() && !(app.inspectOnce && app.activeTab === "raw");
   }
 
   function renderChrome() {
     const state = app.snapshot?.state;
     const hasSwarm = Boolean(state);
-
-    if (dom.emptyState) dom.emptyState.hidden = hasSwarm;
-    for (const tab of TABS) {
-      const panel = dom.panels[tab];
-      if (!panel) continue;
-      panel.hidden = !hasSwarm || app.activeTab !== tab;
+    const blind = isBlindModeActive(state);
+    document.documentElement.dataset.blind = String(blind);
+    dom.emptyState.hidden = hasSwarm;
+    updateTabVisibility();
+    for (const btn of dom.tabButtons) {
+      const selected = btn.dataset.tab === app.activeTab && !btn.hidden;
+      btn.setAttribute("aria-selected", String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+      dom.panels[btn.dataset.tab].hidden = !hasSwarm || !selected;
     }
+    dom.titleEditor.hidden = !hasSwarm || blind;
+    dom.blindNotice.hidden = !blind;
 
-    if (dom.titleEditor) dom.titleEditor.hidden = !hasSwarm;
-    if (hasSwarm && dom.swarmTitleText && dom.swarmTitleInput.hidden) {
-      dom.swarmTitleText.textContent = state.title || state.id;
+    for (const button of [dom.btnPauseResume, dom.btnMobilePause]) {
+      button.hidden = !hasSwarm || !(state.paused || state.status === "paused" || (state.status === "running" && !app.snapshot.idle));
+      const paused = hasSwarm && (state.paused || state.status === "paused");
+      button.dataset.action = paused ? "resume" : "pause";
+      button.textContent = paused ? "Resume" : "Pause";
     }
-
-    if (dom.btnPauseResume) {
-      dom.btnPauseResume.hidden = !hasSwarm;
-      if (hasSwarm) {
-        const paused = Boolean(state.paused);
-        dom.btnPauseResume.dataset.action = paused ? "resume" : "pause";
-        dom.btnPauseResume.innerHTML = paused
-          ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg><span>Resume</span>`
-          : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg><span>Pause</span>`;
-      }
+    for (const id of ["btn-inspector", "btn-copy-debug", "btn-download-logs"]) {
+      $(id).disabled = !hasSwarm || blind;
     }
+    dom.btnProviders.disabled = blind;
+    $("raw-details").hidden = blind;
+    $("raw-blind-placeholder").hidden = !blind;
   }
 
-  function renderUsageStrip() {
-    if (!dom.usagePills || !dom.usageMeta) return;
-    const state = app.snapshot?.state;
-    const totals = app.snapshot?.providerTotals || {};
-
-    if (!state) {
-      // Show detected provider availability from /api/meta & /api/providers
-      const providers = app.meta.providers || {};
-      const keys = Object.keys(providers).length
-        ? Object.keys(providers).sort(
-            (a, b) => providerMeta(a).order - providerMeta(b).order || a.localeCompare(b),
-          )
-        : ["agy", "gemini", "codex", "claude", "grok", "opencode", "mock"];
-      dom.usagePills.innerHTML = keys
-        .map((k) => {
-          const info = providerMeta(k);
-          const avail = providers[k]?.available;
-          const statusLabel = avail ? "ready" : "unavailable";
-          return `<span class="usage-pill" title="${escapeHtml(providers[k]?.bin || providers[k]?.base_url || statusLabel)}">
-            <span class="provider-dot" data-provider="${escapeHtml(k)}"${providerStyleAttr(k)}></span>
-            <span class="usage-pill-name">${escapeHtml(info.label)}</span>
-            <span class="usage-pill-stats">${escapeHtml(statusLabel)}</span>
-          </span>`;
-        })
-        .join("");
-      dom.usageMeta.textContent = app.meta.homeDir
-        ? `Home: ${app.meta.homeDir}`
-        : "";
-      return;
+  function setAdvancedMode(enabled, persist = true) {
+    app.advanced = enabled;
+    document.documentElement.dataset.density = enabled ? "advanced" : "essential";
+    for (const button of [dom.btnDensity, dom.btnDensityMenu]) button.setAttribute("aria-pressed", String(enabled));
+    if (persist) {
+      try { localStorage.setItem(DENSITY_STORAGE_KEY, String(enabled)); } catch { /* Storage may be disabled. */ }
     }
-
-    const entries = Object.values(totals)
-      .filter((t) => t.provider && t.provider !== "human")
-      .sort((a, b) => providerMeta(a.provider).order - providerMeta(b.provider).order);
-
-    if (entries.length === 0) {
-      dom.usagePills.innerHTML =
-        '<span class="hint-text">No worker providers registered in this swarm.</span>';
-    } else {
-      dom.usagePills.innerHTML = entries
-        .map((t) => {
-          const info = providerMeta(t.provider);
-          const nonCached =
-            t.non_cached ?? Math.max(0, (t.input || 0) - (t.cache_read || 0));
-          const title = `${info.label}: ${nonCached} non-cached in, ${t.cache_read || 0} cache read, ${t.output || 0} output, ${t.turns || 0} turns, ${formatDuration(t.wall_ms)}`;
-          return `<span class="usage-pill" title="${escapeHtml(title)}">
-            <span class="provider-dot" data-provider="${escapeHtml(t.provider)}"${providerStyleAttr(t.provider)}></span>
-            <span class="usage-pill-name">${escapeHtml(info.label)}</span>
-            <span class="usage-pill-stats">
-              <span><strong>${escapeHtml(formatTokens(nonCached))}</strong> new</span>
-              <span>· <strong>${escapeHtml(formatTokens(t.cache_read || 0))}</strong> cache</span>
-              <span>· <strong>${escapeHtml(String(t.turns || 0))}</strong>t</span>
-              <span>· ${escapeHtml(formatDuration(t.wall_ms || 0))}</span>
-            </span>
-          </span>`;
-        })
-        .join("");
+    if (!enabled && app.activeTab === "raw" && !app.inspectOnce) {
+      switchTab(app.snapshot?.state?.bakeoff ? "overview" : "board", document.activeElement === $("tab-raw"));
     }
-
-    const turns = countWorkerTurns(state);
-    const maxRounds = state.max_rounds || 12;
-    dom.usageMeta.innerHTML = `<span>Rounds <strong>${escapeHtml(String(turns))}/${escapeHtml(String(maxRounds))}</strong></span>`;
+    renderAll();
+    updateGraphView();
+    if (app.providersDrawerOpen) renderProvidersDrawer();
   }
 
   function renderTabBadges() {
-    const snap = app.snapshot;
-    if (!snap?.state) {
-      dom.badges.overview.hidden = true;
-      dom.badges.board.textContent = "0";
-      dom.badges.members.textContent = "0";
-      dom.badges.graph.textContent = "0";
-      dom.badges.raw.textContent = "0";
-      return;
-    }
-
-    const workers = Object.values(snap.state.members || {}).filter(
-      (m) => m.name !== "coordinator" && !m.killed,
-    );
-    const workingCount = workers.filter((m) => m.status === "working").length;
-    const errorCount = workers.filter((m) => m.status === "error").length;
-
-    if (errorCount > 0) {
-      dom.badges.overview.hidden = false;
-      dom.badges.overview.textContent = `${errorCount}!`;
-      dom.badges.overview.classList.add("badge-alert");
-    } else if (workingCount > 0) {
-      dom.badges.overview.hidden = false;
-      dom.badges.overview.textContent = String(workingCount);
-      dom.badges.overview.classList.remove("badge-alert");
-    } else {
-      dom.badges.overview.hidden = true;
-      dom.badges.overview.classList.remove("badge-alert");
-    }
-
-    dom.badges.board.textContent = String(snap.messages?.length || 0);
-    dom.badges.members.textContent = String(workers.length);
-    dom.badges.graph.textContent = String(snap.graph?.edges?.length || 0);
-    dom.badges.raw.textContent = String(snap.events?.length || 0);
+    const state = app.snapshot?.state;
+    const errors = Object.values(state?.members || {}).filter((member) => !member.killed && member.status === "error").length;
+    dom.overviewBadge.hidden = errors === 0;
+    dom.overviewBadge.textContent = errors ? String(errors) : "";
+    dom.overviewBadge.setAttribute("aria-label", `${errors} members need attention`);
+    dom.overviewBadge.classList.toggle("badge-alert", errors > 0);
   }
 
   function renderEmptyProviders() {
@@ -1635,18 +1547,35 @@
   function toggleBlindMode() {
     const state = app.snapshot?.state;
     if (!isBlindCapable(state)) return;
+    rememberDraft();
     const next = !isBlindModeActive(state);
     app.blindModeBySwarm.set(state.id, next);
-    app.lastChipSig = "";
-    app.lastFilterSig = "";
+    app.bakeoffRequest = null;
+    app.bakeoffLoading = false;
     app.bakeoffExpandedDiffs.clear();
-    if (app.pendingApplyTimer) {
-      clearTimeout(app.pendingApplyTimer);
-      app.pendingApplyTimer = null;
+    if (next) {
+      app.rawData = null;
+      app.rawSwarmId = null;
+      app.rawRequest = null;
+      app.rawLoading = false;
+      dom.rawCodeView.textContent = "";
+      dom.rawMetaInfo.textContent = "";
+      app.pendingRemoval = null;
+      clearBoardFilters();
+      dom.swarmSearch.value = "";
+      dom.swarmTitleInput.value = "";
+      void commitTitleEdit(false);
+      dom.swarmSwitcher.open = false;
+      dom.swarmPickerList.replaceChildren();
+      dom.addMemberDrawer.reset();
+      dom.gcResults.replaceChildren();
+      app.gcLastResult = null;
+      dom.toastRegion.replaceChildren();
+      if (app.activeTab === "raw") app.inspectOnce = true;
     }
     app.pendingApplyKey = null;
-    renderOverview();
-    renderBoard(false);
+    renderAll();
+    showDraft();
     updateGraphView();
     if (state.bakeoff) {
       void fetchBakeoffReport(state.id, next, false);
@@ -1707,1114 +1636,559 @@
     }
   }
 
-  async function fetchBakeoffReport(swarmId, anonymize = true, showErrorToast = false) {
-    if (!swarmId) return;
+  function bakeoffViewIsCurrent(swarmId, anonymized) {
+    return app.activeSwarmId === swarmId && app.snapshot?.state?.id === swarmId &&
+      isBlindModeActive(app.snapshot.state) === anonymized;
+  }
+
+  function currentBakeoffReport(state) {
+    const blind = isBlindModeActive(state);
+    const matches = (report) => report?.swarm_id === state.id && report.anonymized === blind;
+    if (matches(app.bakeoffReport)) return app.bakeoffReport;
+    return matches(app.snapshot?.bakeoff_report) ? app.snapshot.bakeoff_report : null;
+  }
+
+  async function fetchBakeoffReport(swarmId, anonymized = true, showErrorToast = false) {
+    if (!bakeoffViewIsCurrent(swarmId, anonymized)) return;
+    const request = { swarmId, anonymized };
+    app.bakeoffRequest = request;
     app.bakeoffLoading = true;
     renderBakeoffPanel();
     try {
-      const data = await apiFetch(
-        `./api/swarms/${encodeURIComponent(swarmId)}/bakeoff?anonymize=${anonymize ? "true" : "false"}`,
+      const { report } = await apiFetch(
+        `./api/swarms/${encodeURIComponent(swarmId)}/bakeoff?anonymize=${anonymized}&board=true`,
       );
-      if (app.activeSwarmId === swarmId) {
-        app.bakeoffReport = data?.report ?? data ?? null;
-        app.bakeoffReportSwarmId = swarmId;
-        app.bakeoffReportAnonymized = Boolean(anonymize);
-      }
+      if (app.bakeoffRequest !== request || !bakeoffViewIsCurrent(swarmId, anonymized) ||
+          report?.swarm_id !== swarmId || report.anonymized !== anonymized) return;
+      if (app.pendingApplyKey?.checkout !== report.checkout) app.pendingApplyKey = null;
+      app.bakeoffReport = report;
+      app.bakeoffReportSwarmId = swarmId;
+      app.bakeoffReportAnonymized = anonymized;
     } catch (err) {
-      if (showErrorToast) {
+      if (showErrorToast && app.bakeoffRequest === request && bakeoffViewIsCurrent(swarmId, anonymized)) {
         showToast(`Failed to load Bake-Off report: ${err.message}`, "error");
       }
     } finally {
-      app.bakeoffLoading = false;
-      renderBakeoffPanel();
+      if (app.bakeoffRequest === request) {
+        app.bakeoffRequest = null;
+        app.bakeoffLoading = false;
+        renderBakeoffPanel();
+      }
     }
   }
 
   async function handleEvaluateBakeoff() {
     if (!app.activeSwarmId || app.bakeoffEvaluating) return;
     const targetId = app.activeSwarmId;
+    app.pendingApplyKey = null;
     app.bakeoffEvaluating = true;
     renderBakeoffPanel();
     try {
-      await apiFetch(
-        `./api/swarms/${encodeURIComponent(targetId)}/bakeoff/evaluate`,
-        { method: "POST", body: {} },
-      );
-      showToast("Bake-Off clean-room evaluation complete.", "ok");
-      const blind = isBlindModeActive(app.snapshot?.state);
-      await fetchBakeoffReport(targetId, blind, true);
+      await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}/bakeoff/evaluate`, { method: "POST", body: {} });
+      if (app.activeSwarmId !== targetId) return;
+      showToast("Bake-Off evaluation complete.", "ok");
+      await fetchBakeoffReport(targetId, isBlindModeActive(), true);
       const snap = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}`);
-      if (app.activeSwarmId === targetId && snap) {
-        applyFullSnapshot(snap);
-      }
+      if (app.activeSwarmId === targetId && snap) applyFullSnapshot(snap);
     } catch (err) {
-      showToast(`Bake-Off evaluation failed: ${err.message}`, "error");
+      if (app.activeSwarmId === targetId) showToast(`Bake-Off evaluation failed: ${err.message}`, "error");
     } finally {
       app.bakeoffEvaluating = false;
       renderBakeoffPanel();
     }
   }
 
-  async function handleApplyBakeoffCandidate(candKey) {
-    if (!app.activeSwarmId || !candKey) return;
-    const report = app.bakeoffReport;
-    const candidates = Array.isArray(report?.candidates) ? report.candidates : [];
-    const candidate = candidates.find(
-      (c, i) => String(c.blind_token || c.attempt_id || i) === String(candKey),
-    );
-    if (!candidate) return;
+  function canApplyCandidate(report, candidate) {
+    return Boolean(report?.checkout && !report.applied && report.tripwire_clean &&
+      candidate?.check_result?.verdict === "pass" && candidate.patch_verified && candidate.patch &&
+      candidate.blind_token && app.snapshot?.idle && !app.bakeoffEvaluating);
+  }
 
-    if (app.pendingApplyKey !== candKey) {
-      if (app.pendingApplyTimer) clearTimeout(app.pendingApplyTimer);
-      app.pendingApplyKey = candKey;
-      app.pendingApplyTimer = setTimeout(() => {
-        app.pendingApplyKey = null;
-        app.pendingApplyTimer = null;
-        renderBakeoffPanel();
-      }, 6000);
+  async function handleApplyBakeoffCandidate(candKey, confirmed) {
+    const state = app.snapshot?.state;
+    if (!state?.bakeoff || app.applyingBakeoffs.has(state.id)) return;
+    const report = currentBakeoffReport(state);
+    const candidate = report?.candidates.find((entry) => entry.blind_token === candKey);
+    if (!canApplyCandidate(report, candidate)) return;
+    if (!confirmed) {
+      app.pendingApplyKey = { candidate: candKey, checkout: report.checkout };
       renderBakeoffPanel();
+      dom.overviewBakeoff.querySelector("[data-cancel-apply]")?.focus();
       return;
     }
-
-    if (app.pendingApplyTimer) {
-      clearTimeout(app.pendingApplyTimer);
-      app.pendingApplyTimer = null;
-    }
-    app.pendingApplyKey = null;
-
-    const targetId = app.activeSwarmId;
-    const blind = isBlindModeActive(app.snapshot?.state);
-    const body = blind
-      ? { blind_token: candidate.blind_token }
-      : candidate.attempt_id
-        ? { attempt_id: candidate.attempt_id }
-        : { blind_token: candidate.blind_token };
-
+    if (app.pendingApplyKey?.candidate !== candKey || app.pendingApplyKey.checkout !== report.checkout) return;
+    const targetId = state.id;
+    const blind = isBlindModeActive(state);
+    const selector = blind || !candidate.attempt_id ? { blind_token: candKey } : { attempt_id: candidate.attempt_id };
+    app.applyingBakeoffs.add(targetId);
+    renderBakeoffPanel();
     try {
-      const res = await apiFetch(
-        `./api/swarms/${encodeURIComponent(targetId)}/bakeoff/apply`,
-        { method: "POST", body },
-      );
-      showToast("Verified winning patch applied cleanly to main checkout!", "ok");
-      if (res?.report) {
-        app.bakeoffReport = res.report;
-      } else {
-        await fetchBakeoffReport(targetId, isBlindModeActive(app.snapshot?.state), false);
+      const { report: applied } = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}/bakeoff/apply`, {
+        method: "POST", body: { ...selector, expected_checkout: report.checkout },
+      });
+      if (app.snapshot?.state?.id !== targetId) return;
+      if (bakeoffViewIsCurrent(targetId, blind) && applied?.swarm_id === targetId && applied.anonymized === blind) {
+        // Invalidate pre-apply reads so a late response cannot resurrect the Apply button.
+        app.bakeoffRequest = null;
+        app.bakeoffLoading = false;
+        app.bakeoffReport = { ...applied, checkout: report.checkout };
       }
-      const snap = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}`);
-      if (app.activeSwarmId === targetId && snap) {
-        applyFullSnapshot(snap);
-      }
+      showToast("Patch applied to the current checkout.", "ok");
     } catch (err) {
-      showToast(`Apply winner failed: ${err.message}`, "error");
-      renderBakeoffPanel();
+      if (app.snapshot?.state?.id === targetId) showToast(`Apply patch failed: ${err.message}`, "error");
+    } finally {
+      app.applyingBakeoffs.delete(targetId);
+      if (app.snapshot?.state?.id === targetId) {
+        app.pendingApplyKey = null;
+        renderBakeoffPanel();
+        await fetchBakeoffReport(targetId, isBlindModeActive());
+      }
     }
   }
 
   function renderBakeoffPanel() {
-    if (!dom.overviewBakeoff) return;
     const state = app.snapshot?.state;
     if (!state?.bakeoff) {
-      dom.overviewBakeoff.innerHTML = "";
+      setHtml(dom.overviewBakeoff, "");
       return;
     }
-
     const blind = isBlindModeActive(state);
-    const report =
-      app.bakeoffReportSwarmId === state.id && app.bakeoffReport
-        ? app.bakeoffReport
-        : app.snapshot?.bakeoff_report || null;
-    const candidates = Array.isArray(report?.candidates) ? report.candidates : [];
-    const anyEvaluated =
-      candidates.some((c) => Boolean(c.check_result)) ||
-      typeof report?.tripwire_clean === "boolean";
-    const reportTripwireFail = report?.tripwire_clean === false;
-    const reportTripwireClean = report?.tripwire_clean === true;
-    const anyTripwireFail =
-      reportTripwireFail ||
-      candidates.some(
-        (c) => c.check_result && c.check_result.tripwire_clean === false,
-      );
-    const allTripwireClean =
-      !anyTripwireFail &&
-      (reportTripwireClean ||
-        (candidates.length > 0 &&
-          candidates.every((c) => c.check_result?.tripwire_clean === true)));
-    const tripwirePill = anyTripwireFail
-      ? '<span class="pill pill-verdict-fail" title="Main checkout changed during tournament">Tripwire Breached</span>'
-      : allTripwireClean
-        ? '<span class="pill pill-verdict-pass" title="Main checkout remained clean throughout evaluation">Tripwire Clean</span>'
-        : '<span class="pill pill-verdict-pending">Tripwire Pending</span>';
-
-    const baseSha = report?.base_sha || state.base_sha || "";
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
+    const report = currentBakeoffReport(state);
+    const candidates = report?.candidates ?? [];
     const applied = Boolean(report?.applied);
-    const evalDisabled =
-      app.bakeoffEvaluating || applied || app.snapshot?.idle === false;
-
-    const warningHtml = report?.warning
-      ? `<div class="alert-banner" data-level="warn" style="margin-bottom:10px">
-          <div class="alert-content">
-            <span class="alert-title">Bake-Off Warning</span>
-            <span class="alert-detail">${escapeHtml(report.warning)}</span>
+    const applying = app.applyingBakeoffs.has(state.id);
+    const advanced = advancedDetails(state);
+    const multiple = candidates.filter((candidate) => canApplyCandidate(report, candidate)).length > 1;
+    const baseSha = report?.base_sha || state.base_sha || "";
+    const checkout = report?.checkout === "HEAD" ? "Detached HEAD" : report?.checkout;
+    const rows = candidates.map((candidate) => {
+      const key = candidate.blind_token;
+      const check = candidate.check_result;
+      const { label, className } = getCandidatePresentation(check?.verdict);
+      const rejected = check?.verdict === "rejected_test_tamper";
+      const name = blind ? candidate.candidate : candidate.member || candidate.candidate;
+      const diffOpen = app.bakeoffExpandedDiffs.has(key);
+      const canApply = canApplyCandidate(report, candidate);
+      const confirm = canApply && app.pendingApplyKey?.candidate === key;
+      const evidence = advanced ? Object.entries(check?.evidence || {}).map(([kind, result]) =>
+        `<div>${escapeHtml(kind)} · ${escapeHtml(getCandidatePresentation(result?.verdict).label)}</div>`).join("") : "";
+      const lineage = candidate.lineage;
+      return `<article class="bakeoff-candidate-card">
+        <div class="bakeoff-candidate-head">
+          <div class="bakeoff-candidate-id">
+            <strong class="bakeoff-candidate-name">${escapeHtml(name)}</strong>
+            <span class="pill ${className}">${label}</span>
           </div>
-        </div>`
-      : "";
-
-    const appliedHtml = applied
-      ? `<div class="alert-banner" data-level="ok" style="margin-bottom:10px">
-          <div class="alert-content">
-            <span class="alert-title">Winner Applied</span>
-            <span class="alert-detail">${
-              typeof report.applied === "string"
-                ? `Applied winning attempt ${escapeHtml(report.applied)} to main checkout.`
-                : "Verified winning candidate patch applied to main checkout."
-            }</span>
-          </div>
-        </div>`
-      : "";
-
-    const bodyHtml =
-      app.bakeoffLoading && candidates.length === 0
-        ? '<div class="hint-text">Loading Bake-Off report…</div>'
-        : candidates.length === 0
-          ? '<div class="hint-text">No contestants reported yet. Wait for contestants to finish, then click Evaluate.</div>'
-          : `<div class="bakeoff-candidates-list">${candidates
-              .map((c, idx) => {
-                const candKey = String(c.blind_token || c.attempt_id || idx);
-                const check = c.check_result || null;
-                const verdict = check?.verdict || "pending";
-                const verdictClass =
-                  verdict === "pass"
-                    ? "pill-verdict-pass"
-                    : verdict === "rejected_test_tamper"
-                      ? "pill-verdict-tamper"
-                      : verdict === "fail"
-                        ? "pill-verdict-fail"
-                        : "pill-verdict-pending";
-                const verdictLabel =
-                  verdict === "pass"
-                    ? "PASS"
-                    : verdict === "rejected_test_tamper"
-                      ? "TAMPER REJECTED"
-                      : verdict === "fail"
-                        ? "FAIL"
-                        : "NOT EVALUATED";
-
-                const titleLabel = blind
-                  ? c.candidate || `Candidate ${idx + 1}`
-                  : c.member || c.candidate || c.attempt_id || `Candidate ${idx + 1}`;
-                const attemptTag =
-                  !blind && c.attempt_id
-                    ? `<span class="pill mono-pill">${escapeHtml(c.attempt_id.slice(0, 10))}</span>`
-                    : "";
-
-                const lineage = c.lineage || null;
-                const mixedModel = Boolean(c.mixed_model || lineage?.mixed_model);
-                const lineageHtml =
-                  !blind && lineage
-                    ? `<span class="pill pill-provider" data-provider="${escapeHtml(lineage.provider || "mock")}"${providerStyleAttr(lineage.provider || "mock")}>${escapeHtml(lineage.provider || "?")} · ${escapeHtml(lineage.model || "default")}${lineage.effort ? ` · ${escapeHtml(lineage.effort)}` : ""}</span>`
-                    : "";
-                const failoverTitle =
-                  lineage?.failover && typeof lineage.failover === "object"
-                    ? `Failover from ${lineage.failover.from_provider || "?"}/${lineage.failover.from_model || "?"} (${lineage.failover.reason || "error"})`
-                    : "Failover occurred during this attempt";
-                const failoverPill =
-                  !blind && lineage?.failover
-                    ? `<span class="pill pill-status-paused" title="${escapeHtml(failoverTitle)}">Failover</span>`
-                    : "";
-                const mixedModelPill = mixedModel
-                  ? '<span class="pill pill-status-paused" title="Model changed mid-attempt (failover or switch)">⚠ Mixed Model</span>'
-                  : "";
-
-                const evEntries = check?.evidence && typeof check.evidence === "object"
-                  ? Object.entries(check.evidence)
-                  : [];
-                const evidencePills = evEntries
-                  .map(([k, v]) => {
-                    const evVerdict = String(v?.verdict || "n/a");
-                    const cls =
-                      evVerdict === "pass"
-                        ? "pill-verdict-pass"
-                        : evVerdict === "fail" || evVerdict === "rejected_test_tamper"
-                          ? "pill-verdict-fail"
-                          : "pill-verdict-pending";
-                    return `<span class="pill ${cls}">${escapeHtml(k)}: ${escapeHtml(evVerdict)}</span>`;
-                  })
-                  .join("");
-
-                const patchVerifiedPill = c.patch_verified
-                  ? '<span class="pill pill-verdict-pass">Patch Verified</span>'
-                  : "";
-                const exitMeta =
-                  check && check.exit_code !== null && check.exit_code !== undefined
-                    ? `<span class="hint-text">exit ${escapeHtml(String(check.exit_code))} · ${escapeHtml(formatDuration(check.wall_ms || 0))}</span>`
-                    : check?.wall_ms
-                      ? `<span class="hint-text">${escapeHtml(formatDuration(check.wall_ms))}</span>`
-                      : "";
-
-                const diffStat = c.diff_stat || check?.diff_stat || "";
-                const hasPatch = typeof c.patch === "string" && c.patch.length > 0;
-                const isDiffOpen = app.bakeoffExpandedDiffs.has(candKey);
-                const canApply =
-                  !applied &&
-                  !anyTripwireFail &&
-                  verdict === "pass" &&
-                  Boolean(c.patch_verified) &&
-                  (reportTripwireClean || check?.tripwire_clean === true) &&
-                  Boolean(blind ? c.blind_token : (c.attempt_id || c.blind_token));
-                const confirmingApply = app.pendingApplyKey === candKey;
-
-                return `<div class="bakeoff-candidate-card" data-verdict="${escapeHtml(verdict)}">
-                  <div class="bakeoff-candidate-head">
-                    <div class="bakeoff-candidate-id">
-                      <span class="bakeoff-candidate-name">${escapeHtml(titleLabel)}</span>
-                      ${attemptTag}
-                      ${lineageHtml}
-                      ${failoverPill}
-                      ${mixedModelPill}
-                      <span class="pill ${verdictClass}">${escapeHtml(verdictLabel)}</span>
-                      ${patchVerifiedPill}
-                    </div>
-                    <div class="bakeoff-candidate-actions">
-                      ${
-                        hasPatch
-                          ? `<button type="button" class="btn btn-secondary btn-sm" data-toggle-diff="${escapeHtml(candKey)}">${isDiffOpen ? "Hide Diff" : "View Diff"}</button>`
-                          : ""
-                      }
-                      ${
-                        canApply
-                          ? `<button type="button" class="btn ${confirmingApply ? "btn-danger" : "btn-primary"} btn-sm" data-apply-candidate="${escapeHtml(candKey)}">${confirmingApply ? "Confirm Apply to Main?" : "Apply Winner"}</button>`
-                          : ""
-                      }
-                    </div>
-                  </div>
-                  <div class="bakeoff-evidence-row">
-                    ${evidencePills}
-                    ${exitMeta}
-                  </div>
-                  ${check?.error ? `<div class="member-error-box">${escapeHtml(check.error)}</div>` : ""}
-                  ${diffStat ? `<div class="bakeoff-diff-stat">${escapeHtml(diffStat)}</div>` : ""}
-                  ${
-                    hasPatch && isDiffOpen
-                      ? `<pre class="bakeoff-diff-view"><code>${formatDiffHtml(c.patch)}</code></pre>`
-                      : ""
-                  }
-                </div>`;
-              })
-              .join("")}</div>`;
-
-    dom.overviewBakeoff.innerHTML = `
-      <div class="card bakeoff-card">
-        <div class="bakeoff-header">
-          <div class="bakeoff-header-left">
-            <h2 class="section-heading">Worktree Bake-Off Console</h2>
-            ${baseSha ? `<span class="pill mono-pill" title="Pinned base commit ${escapeHtml(baseSha)}">base ${escapeHtml(baseSha.slice(0, 7))}</span>` : ""}
-            ${tripwirePill}
-            <span class="pill">${blind ? "Blind View" : "Unblinded"}</span>
-          </div>
-          <div class="bakeoff-header-actions">
-            <button type="button" class="btn btn-toggle btn-sm" data-toggle-blind="true" aria-pressed="${blind ? "true" : "false"}">${blind ? "Blind: On" : "Blind: Off"}</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-refresh-bakeoff="true"${app.bakeoffLoading ? " disabled" : ""}>Refresh</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-open-gc="true">Cleanup Worktrees</button>
-            <button type="button" class="btn btn-primary btn-sm" data-evaluate-bakeoff="true"${evalDisabled ? " disabled" : ""} title="${app.snapshot?.idle === false ? "Wait for contestants to become idle before evaluating" : "Run clean-room replay verification across all candidates"}">${app.bakeoffEvaluating ? "Evaluating…" : "Evaluate"}</button>
+          <div class="bakeoff-candidate-actions">
+            ${candidate.patch ? `<button type="button" class="btn btn-ghost btn-sm" aria-expanded="${diffOpen}" data-toggle-diff="${escapeHtml(key)}">${diffOpen ? "Hide changes" : "View changes"}</button>` : ""}
+            ${canApply && !confirm ? `<button type="button" class="btn btn-secondary btn-sm" data-apply-candidate="${escapeHtml(key)}"${applying ? " disabled" : ""}>${multiple ? "Apply this patch" : "Apply…"}</button>` : ""}
           </div>
         </div>
-        ${warningHtml}
-        ${appliedHtml}
-        ${bodyHtml}
+        ${rejected ? '<p class="candidate-note">Edited frozen tests or protected config files. This patch cannot win.</p>' : ""}
+        ${advanced && check ? `<details class="candidate-evidence" data-preserve-key="evidence-${escapeHtml(key)}">
+          <summary>Evidence</summary>
+          ${evidence}
+          ${!rejected && candidate.patch_verified && candidate.patch ? "<div>Archived patch hash matched.</div>" : ""}
+          ${lineage ? `<div>${escapeHtml([lineage.provider, lineage.model, lineage.effort].filter(Boolean).join(" · "))}${candidate.mixed_model ? " · Model changed during attempt" : ""}</div>` : ""}
+          ${check.wall_ms ? `<div>${escapeHtml(formatDuration(check.wall_ms))}</div>` : ""}
+          ${candidate.diff_stat ? `<pre class="bakeoff-diff-stat">${escapeHtml(candidate.diff_stat)}</pre>` : ""}
+          ${check.error ? `<p>${escapeHtml(check.error)}</p>` : ""}
+        </details>` : ""}
+        ${diffOpen && candidate.patch
+          ? `<pre class="bakeoff-diff-view" tabindex="0" aria-label="Changes from ${escapeHtml(name)}"><code>${formatDiffHtml(maskTextForBlind(candidate.patch, blindMap))}</code></pre>` : ""}
+        ${confirm ? `<div class="apply-confirm-bar" role="group" aria-label="Confirm patch application">
+          <div><strong>${escapeHtml(candidate.candidate)}</strong> to <strong>${escapeHtml(maskTextForBlind(checkout, blindMap))}</strong>
+            <div>Pinned base <code>${escapeHtml(baseSha)}</code></div>
+            <div>This changes your working tree.</div>
+          </div>
+          <div class="apply-confirm-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-cancel-apply${applying ? " disabled" : ""}>Cancel</button>
+            <button type="button" class="btn btn-primary btn-sm" data-confirm-apply="${escapeHtml(key)}"${applying ? " disabled" : ""}>${applying ? "Applying…" : "Apply patch"}</button>
+          </div>
+        </div>` : ""}
+      </article>`;
+    }).join("");
+
+    setHtml(dom.overviewBakeoff, `<section class="bakeoff-card">
+      <div class="bakeoff-header">
+        <h2 class="section-heading">Worktree Bake-Off</h2>
+        <div class="bakeoff-header-actions">
+          <button type="button" class="btn btn-toggle btn-sm" data-toggle-blind aria-pressed="${blind}">Blind view</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-refresh-bakeoff${app.bakeoffLoading || applying ? " disabled" : ""}>Refresh</button>
+          ${advanced ? '<button type="button" class="btn btn-ghost btn-sm" data-open-gc>Cleanup Worktrees</button>' : ""}
+          <button type="button" class="btn btn-secondary btn-sm" data-evaluate-bakeoff${app.bakeoffEvaluating || applying || applied || !app.snapshot.idle ? " disabled" : ""}>${app.bakeoffEvaluating ? "Evaluating…" : "Evaluate"}</button>
+        </div>
       </div>
-    `;
+      ${applied ? '<p class="candidate-note" role="status">Patch applied to the current checkout.</p>' : ""}
+      ${report?.warning ? `<p class="candidate-note">${escapeHtml(report.warning)}</p>` : ""}
+      ${!applied && candidates.some(({ check_result }) => check_result?.tripwire_clean === false) ? '<p class="candidate-note">The checkout changed during evaluation. Applying is unavailable.</p>' : ""}
+      ${rows || `<p class="hint-text">${app.bakeoffLoading ? "Loading Bake-Off report…" : "Candidate evidence is currently unavailable."}</p>`}
+    </section>`);
   }
 
   function renderSealedComposerHints(state) {
-    const isSealed = state?.phase === "sealed";
-    const hintHtml = isSealed
-      ? `<span><strong>Sealed phase active:</strong> Peer posts are hidden from siblings and follow-up composer messages will not wake sealed workers until you reveal the swarm.</span>
-         <button type="button" class="btn btn-secondary btn-sm" data-request-reveal="true">Reveal Peers</button>`
-      : "";
-    if (dom.overviewSealedHint) {
-      dom.overviewSealedHint.hidden = !isSealed;
-      dom.overviewSealedHint.innerHTML = hintHtml;
-    }
-    if (dom.boardSealedHint) {
-      dom.boardSealedHint.hidden = !isSealed;
-      dom.boardSealedHint.innerHTML = hintHtml;
-    }
+    dom.boardSealedHint.hidden = state.phase !== "sealed";
+    dom.boardSealedHint.textContent = state.phase === "sealed" ? "Reveal peers before follow-up posts can wake workers." : "";
   }
 
-  // --------------------------------------------------------------------------
-  // TAB 1: Overview
-  // --------------------------------------------------------------------------
+  function workerStatus(member) {
+    if (member.killed) return ["Removed", "killed"];
+    const status = member.status || "waiting";
+    return [status === "error" ? "Needs attention" : status[0].toUpperCase() + status.slice(1), status];
+  }
+
+  function workerStatusPill(member) {
+    const [label, status] = workerStatus(member);
+    return `<span class="pill pill-status-${escapeHtml(status)}">${escapeHtml(label)}</span>`;
+  }
+
+  function memberIdentity(member, label, blind) {
+    return `<span class="member-identity">${providerDot(member.provider, blind, label)}<strong class="member-name">${escapeHtml(label)}</strong></span>`;
+  }
+
+  function memberActivity(member, dataAttribute) {
+    if (member.status !== "working") return "";
+    return `<span class="team-activity" ${dataAttribute}="${escapeHtml(member.name)}">${escapeHtml(member.activity || "Working…")}</span>`;
+  }
+
   function renderOverview() {
     const snap = app.snapshot;
     if (!snap?.state) {
-      if (dom.overviewComposerCard) dom.overviewComposerCard.hidden = true;
-      if (dom.overviewBakeoff) dom.overviewBakeoff.innerHTML = "";
+      setHtml(dom.overviewBakeoff, "");
+      setHtml(dom.overviewLatest, "");
       return;
     }
-
     const state = snap.state;
-    const messages = snap.messages || [];
-    const workers = Object.values(state.members || {}).filter(
-      (m) => m.name !== "coordinator" && !m.killed,
-    );
-    const workingCount = workers.filter((m) => m.status === "working").length;
+    const blind = isBlindModeActive(state);
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
+    const clean = (value) => escapeHtml(maskTextForBlind(value, blindMap));
+    const workers = Object.values(state.members || {}).filter((member) => member.name !== "coordinator" && !member.killed);
+    if (blind) workers.sort((a, b) => displayMemberName(a.name, state, blindMap).localeCompare(displayMemberName(b.name, state, blindMap), undefined, { numeric: true }));
     const turns = countWorkerTurns(state);
-    const maxRounds = Math.max(1, Number(state.max_rounds) || 12);
-    const pct = Math.min(100, Math.round((turns / maxRounds) * 100));
-    const blind = isBlindModeActive(state);
-    const blindMap = blind ? buildBlindIdentityMap(state) : null;
-
-    // 1. Goal Hero Card
-    const goalTitle = state.goal?.title || state.title || "Swarm Goal";
-    const goalLine = state.goal?.line || "";
-    const phasePill =
-      state.phase === "sealed"
-        ? '<span class="pill pill-phase-sealed" title="Peer posts are isolated until Reveal">Sealed</span>'
-        : state.phase === "revealed"
-          ? '<span class="pill pill-phase-revealed" title="Peer posts have been revealed">Revealed</span>'
-          : "";
-    const bakeoffPill = state.bakeoff
-      ? '<span class="pill pill-bakeoff" title="Isolated Git Worktree Bake-Off">Bake-Off</span>'
-      : "";
-    const budgetPill = state.budget_tokens
-      ? `<span class="pill" title="Non-cached + output token budget guardrail">Budget ${escapeHtml(formatTokens(state.budget_tokens))}</span>`
-      : "";
-    const failoverPill =
-      state.failover_policy === "pause"
-        ? '<span class="pill" title="Failover policy: pause member instead of rerouting">Failover: pause</span>'
-        : "";
-
-    const revealConfirmHtml =
-      app.pendingReveal && state.phase === "sealed"
-        ? `<div class="reveal-confirm-bar">
-            <span><strong>Confirm Reveal:</strong> Unseal all peer posts so workers can read sibling output and drain queued wakeups?</span>
-            <div class="reveal-confirm-actions">
-              <button type="button" class="btn btn-primary btn-sm" data-confirm-reveal="true"${app.revealingSwarm ? " disabled" : ""}>${app.revealingSwarm ? "Revealing…" : "Confirm Reveal"}</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-cancel-reveal="true"${app.revealingSwarm ? " disabled" : ""}>Cancel</button>
-            </div>
-          </div>`
-        : "";
-
-    dom.overviewHero.innerHTML = `
-      <div class="hero-card">
-        <div class="hero-top">
-          <div class="hero-pills">
-            <span class="pill pill-pattern">${escapeHtml(getPatternLabel(state.pattern))}</span>
-            <span class="pill pill-status-${escapeHtml(state.status || "idle")}">${escapeHtml(state.status || "idle")}</span>
-            ${bakeoffPill}
-            ${phasePill}
-            ${state.compact_packets || state.compact_packet ? '<span class="pill pill-compact" title="Compact AI-to-AI Packet Mode active">Compact Packet</span>' : ""}
-            ${budgetPill}
-            ${failoverPill}
-            <span class="pill">${escapeHtml(String(workers.length))} active worker${workers.length === 1 ? "" : "s"}</span>
-            <span class="pill">${escapeHtml(String(messages.length))} post${messages.length === 1 ? "" : "s"}</span>
-          </div>
-          <div class="hero-pills">
-            ${
-              isBlindCapable(state)
-                ? `<button type="button" class="btn btn-toggle btn-sm" data-toggle-blind="true" aria-pressed="${blind ? "true" : "false"}" title="Mask contestant names and providers across Overview, Board, and Graph">${blind ? "Blind Mode: On" : "Blind Mode: Off"}</button>`
-                : ""
-            }
-            ${
-              state.phase === "sealed"
-                ? `<button type="button" class="btn btn-primary btn-sm" data-request-reveal="true"${app.revealingSwarm ? " disabled" : ""}>Reveal Peers</button>`
-                : ""
-            }
-            <button type="button" class="btn btn-secondary btn-sm" data-nav-tab="board">Open Board</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-nav-tab="graph">View Graph</button>
-          </div>
+    const rounds = Math.max(1, Number(state.max_rounds) || 12);
+    const status = swarmStatus(state);
+    const advanced = advancedDetails(state);
+    setHtml(dom.overviewHero, `<section class="overview-goal">
+      <div class="hero-top">
+        <div class="hero-pills">
+          <span class="pill pill-status-${escapeHtml(state.status || "idle")}">${escapeHtml(status)}</span>
+          ${state.phase === "sealed" ? '<span class="hint-text">Sealed</span>' : ""}
         </div>
-        <h1 class="hero-goal-title">${escapeHtml(goalTitle)}</h1>
-        ${goalLine ? `<p class="hero-goal-line">${escapeHtml(goalLine)}</p>` : ""}
-        ${revealConfirmHtml}
-        <div class="hero-footer">
-          <span class="cwd-badge" title="${escapeHtml(state.cwd || "")}">${escapeHtml(state.cwd || "Server CWD")}</span>
-          <div class="rounds-progress">
-            <span>Rounds ${escapeHtml(String(turns))}/${escapeHtml(String(maxRounds))}</span>
-            <div class="progress-track" aria-hidden="true">
-              <div class="progress-fill" style="width:${pct}%"></div>
-            </div>
-          </div>
+        <div class="hero-pills">
+          ${isBlindCapable(state) && !state.bakeoff ? `<button type="button" class="btn btn-toggle btn-sm" data-toggle-blind aria-pressed="${blind}">Blind view</button>` : ""}
+          ${state.phase === "sealed" ? `<button type="button" class="btn btn-secondary btn-sm" data-request-reveal${app.revealingSwarm ? " disabled" : ""}>Reveal peers</button>` : ""}
         </div>
       </div>
-    `;
+      <h1 class="hero-goal-title">${clean(state.goal?.title || state.title || "Swarm goal")}</h1>
+      ${state.goal?.line ? `<p class="hero-goal-line">${clean(state.goal.line)}</p>` : ""}
+      ${app.pendingReveal && state.phase === "sealed" ? `<div class="apply-confirm-bar" role="group" aria-label="Confirm revealing peer posts">
+        <span>Workers will be able to read peer posts and resume queued turns.</span>
+        <div class="apply-confirm-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-cancel-reveal${app.revealingSwarm ? " disabled" : ""}>Cancel</button>
+          <button type="button" class="btn btn-primary btn-sm" data-confirm-reveal${app.revealingSwarm ? " disabled" : ""}>Reveal peers</button>
+        </div>
+      </div>` : ""}
+      ${advanced ? `<dl class="overview-settings"><div><dt>Workspace</dt><dd>${clean(state.cwd || "Server workspace")}</dd></div>
+        <div><dt>Pattern</dt><dd>${clean(getPatternLabel(state.pattern))}</dd></div>
+        <div><dt>Rounds</dt><dd>${turns} / ${rounds}</dd></div></dl>` : ""}
+      <button type="button" class="btn btn-ghost btn-sm overview-reply" data-reply-in-board>Reply in Board <span aria-hidden="true">→</span></button>
+    </section>`);
 
-    // 2. Attention / Error / Stall Strip
-    const alerts = [];
-    if (state.status === "running" && snap.idle === false && workingCount === 0 && !state.paused) {
-      const qLen = Number(snap.queue_length) || 0;
-      alerts.push({
-        level: "warn",
-        title: "Stalled wakeup queue detected",
-        detail: `${qLen > 0 ? `${qLen} queued wakeup${qLen === 1 ? "" : "s"} waiting` : "Swarm is marked non-idle"} with 0 active workers.${state.phase === "sealed" ? " Reveal peers to drain sealed queues or click Retry." : " Click Retry to drain or resume queued turns."}`,
-        stallActions: true,
-      });
-    }
+    const stalled = state.status === "running" && !state.paused && !snap.idle && !workers.some(({ status }) => status === "working");
+    const blocked = snap.messages?.slice(-3).reverse().find((msg) => msg.tags?.some((tag) => tag === "blocked" || tag === "stall"));
+    setHtml(dom.overviewAlerts, [
+      turns >= rounds && rounds < 100 ? '<div class="overview-attention"><strong>Round limit reached</strong><button type="button" class="btn btn-secondary btn-sm" data-control-action="extend_rounds">Extend by 12</button></div>' : "",
+      stalled ? '<div class="overview-attention"><strong>Queued turns need attention</strong><button type="button" class="btn btn-secondary btn-sm" data-retry-stall>Retry queue</button></div>' : "",
+      blocked ? `<div class="overview-attention"><strong>${escapeHtml(displayMemberName(blocked.agent, state, blindMap))} needs attention</strong><button type="button" class="btn btn-ghost btn-sm" data-jump-seq="${Number(blocked.seq)}">View #${Number(blocked.seq)}</button></div>` : "",
+    ].join(""));
 
-    const errored = workers.filter((m) => m.status === "error" || m.last_error);
-    for (const m of errored) {
-      const label = displayMemberName(m.name, state, blindMap);
-      alerts.push({
-        level: "error",
-        title: `${label} error`,
-        detail: m.last_error || "Last turn failed.",
-        actionLabel: "Inspect in Members",
-        actionTab: "members",
-      });
-    }
-    if (state.paused) {
-      alerts.push({
-        level: "warn",
-        title: "Swarm is paused",
-        detail: "Queued @mention wakeups are held until resumed.",
-        actionLabel: "Resume Swarm",
-        actionControl: "resume",
-      });
-    }
-    const latestMsg = messages.at(-1);
-    const blockedMsg = [...messages]
-      .slice(-3)
-      .reverse()
-      .find(
-        (m) =>
-          (m.tags || []).includes("blocked") ||
-          (m.tags || []).includes("stall"),
-      );
-    if (blockedMsg) {
-      const agentLabel = displayMemberName(blockedMsg.agent, state, blindMap);
-      const snippet = blind
-        ? maskTextForBlind(String(blockedMsg.text || ""), blindMap).slice(0, 140)
-        : String(blockedMsg.text || "").slice(0, 140);
-      alerts.push({
-        level: "warn",
-        title: `${agentLabel} flagged [${(blockedMsg.tags || []).join(", ")}]`,
-        detail: `Post #${blockedMsg.seq}: ${snippet}`,
-        actionLabel: `Jump to #${blockedMsg.seq}`,
-        actionSeq: blockedMsg.seq,
-      });
-    }
-    if (turns >= maxRounds && state.status !== "completed") {
-      alerts.push({
-        level: "warn",
-        title: "Max rounds reached",
-        detail: `Reached ${turns}/${maxRounds} completed board rounds. Post a follow-up message (auto-bumps +12) or click +12 Rounds to resume.`,
-        actionLabel: "+12 Rounds",
-        actionControl: "extend_rounds",
-      });
-    }
-    if (state.status === "completed") {
-      const rawClosedBy = state.closed_by || latestMsg?.agent;
-      const closedBy = rawClosedBy ? displayMemberName(rawClosedBy, state, blindMap) : "";
-      const closedSeq = state.closed_seq || latestMsg?.seq;
-      alerts.push({
-        level: "ok",
-        title: "Swarm completed",
-        detail: closedSeq && closedBy
-          ? `Closed at #${closedSeq} by ${closedBy}. Post a new message to reopen if needed.`
-          : "All verification checks signed off.",
-        actionLabel: closedSeq ? `View #${closedSeq}` : "",
-        actionSeq: closedSeq,
-      });
-    }
-
-    if (alerts.length === 0) {
-      dom.overviewAlerts.innerHTML = "";
-    } else {
-      dom.overviewAlerts.innerHTML = `<div class="alerts-stack">${alerts
-        .map((a) => {
-          let btnHtml = "";
-          if (a.stallActions) {
-            btnHtml = `<div class="alert-actions">
-              <button type="button" class="btn btn-primary btn-sm" data-retry-stall="true">Retry</button>
-              ${state.phase === "sealed" ? '<button type="button" class="btn btn-secondary btn-sm" data-request-reveal="true">Reveal</button>' : ""}
-            </div>`;
-          } else if (a.actionControl) {
-            btnHtml = `<button type="button" class="btn btn-secondary btn-sm" data-control-action="${escapeHtml(a.actionControl)}">${escapeHtml(a.actionLabel)}</button>`;
-          } else if (a.actionSeq) {
-            btnHtml = `<button type="button" class="btn btn-secondary btn-sm" data-jump-seq="${escapeHtml(String(a.actionSeq))}">${escapeHtml(a.actionLabel)}</button>`;
-          } else if (a.actionTab) {
-            btnHtml = `<button type="button" class="btn btn-secondary btn-sm" data-nav-tab="${escapeHtml(a.actionTab)}">${escapeHtml(a.actionLabel)}</button>`;
-          }
-          return `<div class="alert-banner" data-level="${escapeHtml(a.level)}">
-            <div class="alert-content">
-              <span class="alert-title">${escapeHtml(a.title)}</span>
-              <span class="alert-detail">${escapeHtml(a.detail)}</span>
-            </div>
-            ${btnHtml}
-          </div>`;
-        })
-        .join("")}</div>`;
-    }
-
-    // 2b. Bake-Off Console (when state.bakeoff)
+    setHtml(dom.overviewWorkers, `<section class="team-section">
+      <h2 class="section-heading">Active team</h2>
+      ${workers.length ? workers.map((member) => `<div class="team-row">
+        ${memberIdentity(member, displayMemberName(member.name, state, blindMap), blind)}
+        <span class="team-detail"><span class="member-role">${escapeHtml(blind ? "Contestant" : member.role || "worker")}</span>
+          ${blind ? "" : memberActivity(member, "data-overview-activity")}</span>
+        ${workerStatusPill(member)}
+      </div>`).join("") : '<p class="hint-text">No active workers.</p>'}
+    </section>`);
+    const latest = snap.messages.at(-1);
+    const preview = latest && boardMessagePreview(latest.text, boardTextMask(blindMap, boardChannels()));
+    setHtml(dom.overviewLatest, preview ? `<section class="latest-update">
+      <div class="latest-update-header">
+        <h2 class="section-heading">Latest update</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-jump-seq="${Number(latest.seq)}">View #${Number(latest.seq)} in Board <span aria-hidden="true">→</span></button>
+      </div>
+      <p><strong>${escapeHtml(displayMemberName(latest.agent, state, blindMap))}</strong> · ${escapeHtml(preview)}</p>
+    </section>` : "");
     renderBakeoffPanel();
-
-    // 3. Active Workers Strip
-    const sortedWorkers = [...workers].sort((a, b) => {
-      if (blind && blindMap) {
-        return displayMemberName(a.name, state, blindMap).localeCompare(
-          displayMemberName(b.name, state, blindMap),
-        );
-      }
-      const rank = (m) =>
-        m.status === "working" ? 0 : m.status === "error" ? 1 : 2;
-      return rank(a) - rank(b) || a.name.localeCompare(b.name);
-    });
-
-    if (sortedWorkers.length === 0) {
-      dom.overviewWorkers.innerHTML = "";
-    } else {
-      dom.overviewWorkers.innerHTML = `
-        <div class="card">
-          <div class="card-header-row">
-            <h2 class="section-heading">${blind ? "Active Contestants (Blind)" : "Active Workers"}</h2>
-            <button type="button" class="btn btn-ghost btn-sm" data-nav-tab="members">Manage Roster →</button>
-          </div>
-          <div class="workers-strip">
-            ${sortedWorkers
-              .map((m) => {
-                const isWorking = m.status === "working";
-                const dispName = displayMemberName(m.name, state, blindMap);
-                const dispProv = blind ? "mock" : m.provider;
-                const dispModel = blind
-                  ? "identity masked"
-                  : `${m.model || m.provider}${m.effort ? ` · ${m.effort}` : ""}`;
-                const activityBlock = isWorking
-                  ? `<div class="activity-shimmer">
-                      <span class="status-dot" style="background:var(--ok)"></span>
-                      <span class="activity-shimmer-text" data-overview-activity="${escapeHtml(m.name)}">${escapeHtml(m.activity || "Working...")}</span>
-                    </div>`
-                  : `<div class="activity-idle-line">
-                      <span>${escapeHtml(m.status === "error" ? m.last_error || "Error" : m.status || "waiting")}</span>
-                      <span>${escapeHtml(String(m.turns || 0))}t · ${escapeHtml(String(m.posts || 0))}p</span>
-                    </div>`;
-                return `<div class="worker-mini-card" data-status="${escapeHtml(m.status || "waiting")}">
-                  <div class="worker-mini-head">
-                    <div class="worker-identity">
-                      <span class="provider-dot" data-provider="${escapeHtml(dispProv)}"${blind ? "" : providerStyleAttr(m.provider)}></span>
-                      <span class="worker-name">${escapeHtml(dispName)}</span>
-                      <span class="worker-role">${escapeHtml(blind ? "contestant" : (m.role || "worker"))}</span>
-                    </div>
-                    <span class="pill pill-status-${escapeHtml(m.status || "waiting")}">${escapeHtml(m.status || "waiting")}</span>
-                  </div>
-                  <div class="worker-model-line">
-                    <span>${escapeHtml(dispModel)}</span>
-                    <span>${escapeHtml(m.mode || "write")}</span>
-                  </div>
-                  ${activityBlock}
-                </div>`;
-              })
-              .join("")}
-          </div>
-        </div>
-      `;
-    }
-
-    // 4. Outcome-Grouped Thread Cards
-    const threads =
-      Array.isArray(state.threads) && state.threads.length > 0
-        ? state.threads
-        : [
-            {
-              id: "t-default",
-              title: goalTitle,
-              goal: goalLine || "Shared swarm objective",
-              members: workers.map((w) => w.name),
-            },
-          ];
-
-    dom.overviewThreads.innerHTML = `
-      <div class="card">
-        <div class="card-header-row">
-          <h2 class="section-heading">Outcome Threads</h2>
-          <span class="muted-count">${escapeHtml(String(threads.length))} thread${threads.length === 1 ? "" : "s"}</span>
-        </div>
-        <div class="threads-grid">
-          ${threads
-            .map((t) => {
-              const tMembers = Array.isArray(t.members) ? t.members : [];
-              const memberSet = new Set(tMembers);
-              const matchingMsgs = messages.filter(
-                (msg) =>
-                  memberSet.has(msg.agent) ||
-                  (msg.mentions || []).some((mn) => memberSet.has(mn)),
-              );
-              const last = matchingMsgs.at(-1) || messages.at(-1);
-              const lastAuthor = last ? displayMemberName(last.agent, state, blindMap) : "";
-              const lastText = last
-                ? (blind ? maskTextForBlind(String(last.text || ""), blindMap) : String(last.text || "")).slice(0, 90)
-                : "";
-              return `<div class="thread-card">
-                <div class="card-header-row" style="margin-bottom:0">
-                  <h3 class="thread-title">${escapeHtml(t.title || t.id)}</h3>
-                  <span class="pill">${escapeHtml(String(matchingMsgs.length))} post${matchingMsgs.length === 1 ? "" : "s"}</span>
-                </div>
-                ${t.goal ? `<p class="thread-goal">${escapeHtml(t.goal)}</p>` : ""}
-                <div class="thread-members">
-                  ${tMembers
-                    .map((name) => {
-                      const mem = state.members?.[name];
-                      const prov = blind ? "mock" : (mem?.provider || "mock");
-                      const dispName = displayMemberName(name, state, blindMap);
-                      return `<span class="pill">
-                        <span class="provider-dot" data-provider="${escapeHtml(prov)}"${blind ? "" : providerStyleAttr(prov)}></span>
-                        <span>${escapeHtml(dispName)}</span>
-                      </span>`;
-                    })
-                    .join("")}
-                </div>
-                <div class="thread-latest">
-                  ${
-                    last
-                      ? `<span class="thread-latest-snippet"><strong>@${escapeHtml(lastAuthor)}</strong>: ${escapeHtml(lastText)}</span>
-                         <button type="button" class="seq-jump-pill" data-jump-seq="${escapeHtml(String(last.seq))}">#${escapeHtml(String(last.seq))}</button>`
-                      : `<span class="hint-text">No posts yet.</span>`
-                  }
-                </div>
-              </div>`;
-            })
-            .join("")}
-        </div>
-      </div>
-    `;
-
-    // 5. Quick Composer visibility + sealed hints + mention chips
-    if (dom.overviewComposerCard) dom.overviewComposerCard.hidden = false;
-    renderSealedComposerHints(state);
-    syncMentionChips();
   }
 
-  function syncMentionChips() {
+  function boardChannels() {
     const state = app.snapshot?.state;
-    if (!state) return;
-    const blind = isBlindModeActive(state);
-    const blindMap = blind ? buildBlindIdentityMap(state) : null;
-    const alive = Object.values(state.members || {})
-      .filter((m) => m.name !== "coordinator" && !m.killed)
-      .map((m) => ({
-        name: m.name,
-        display: displayMemberName(m.name, state, blindMap),
-        provider: blind ? "mock" : m.provider,
-      }));
-    const sig = `${blind ? "1" : "0"}|` + alive.map((a) => `${a.name}:${a.display}:${a.provider}`).join("|");
-    if (sig === app.lastChipSig) return;
-    app.lastChipSig = sig;
-
-    const chipsHtml = blind
-      ? `<button type="button" class="mention-chip-btn" data-insert-mention="@all">@all</button>
-         <span class="hint-text">Blind Mode active — individual @handles masked</span>`
-      : [
-          `<button type="button" class="mention-chip-btn" data-insert-mention="@all">@all</button>`,
-          ...alive.map(
-            (m) =>
-              `<button type="button" class="mention-chip-btn" data-insert-mention="@${escapeHtml(m.name)}">
-                <span class="provider-dot" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}></span>
-                <span>@${escapeHtml(m.name)}</span>
-              </button>`,
-          ),
-        ].join("");
-
-    if (dom.overviewMentionChips) dom.overviewMentionChips.innerHTML = chipsHtml;
-    if (dom.boardMentionChips) dom.boardMentionChips.innerHTML = chipsHtml;
+    const aliases = isBlindModeActive(state) ? blindAliasesFor(state.id).channels : null;
+    return getBoardChannels(state, app.snapshot?.messages, aliases);
   }
 
-  // --------------------------------------------------------------------------
-  // TAB 2: Board (Grouped Feed, Mentions, #seq Jump, Search/Filters, Composer)
-  // --------------------------------------------------------------------------
-  function formatInlineTokens(rawText, membersMap, validSeqs, blindMap = null) {
-    let html = escapeHtml(blindMap ? maskTextForBlind(rawText, blindMap) : rawText);
-
-    // Channel mentions @#channel
-    html = html.replace(
-      /(^|[^A-Za-z0-9_@])@#([A-Za-z0-9_-]+)/g,
-      (_, lead, ch) =>
-        `${lead}<span class="mention-pill" data-provider="human">@#${ch}</span>`,
-    );
-
-    if (blindMap) {
-      // Highlight masked @Candidate N mentions
-      html = html.replace(
-        /(^|[^A-Za-z0-9_@])@(Candidate \d+)\b/g,
-        (_, lead, alias) =>
-          `${lead}<span class="mention-pill" data-provider="mock">@${alias}</span>`,
-      );
-    }
-
-    // Member & @all mentions
-    html = html.replace(
-      /(^|[^A-Za-z0-9_@])@([A-Za-z0-9_-]+)/g,
-      (full, lead, token) => {
-        const lower = token.toLowerCase();
-        if (lower === "all") {
-          return `${lead}<span class="mention-pill" data-provider="all">@all</span>`;
-        }
-        if (blindMap) return full;
-        const matchedKey = Object.keys(membersMap || {}).find(
-          (k) => k.toLowerCase() === lower,
-        );
-        if (matchedKey) {
-          const prov = membersMap[matchedKey]?.provider || "mock";
-          return `${lead}<span class="mention-pill" data-provider="${escapeHtml(prov)}"${providerStyleAttr(prov)}>@${token}</span>`;
-        }
-        return full;
-      },
-    );
-
-    // Clickable #seq citations (only when seq exists in board)
-    html = html.replace(/(^|[^A-Za-z0-9_#/&])#(\d+)\b/g, (full, lead, num) => {
-      const seqNum = Number(num);
-      if (validSeqs.has(seqNum)) {
-        return `${lead}<button type="button" class="seq-jump-pill" data-jump-seq="${seqNum}" title="Jump to post #${seqNum}">#${seqNum}</button>`;
-      }
-      return full;
-    });
-
-    return html;
+  function syncBoardFilterControls(state, blindMap, channels) {
+    const blind = Boolean(blindMap);
+    dom.boardBlindBtn.hidden = !isBlindCapable(state);
+    dom.boardBlindBtn.setAttribute("aria-pressed", String(blind));
+    dom.boardRevealBtn.hidden = state.phase !== "sealed";
+    dom.boardRevealBtn.disabled = app.revealingSwarm;
+    const options = channels.map(({ channel, label }) =>
+      `<option value="${escapeHtml(label)}">#${escapeHtml(label)}</option>`).join("");
+    setHtml(dom.boardChannelSelect, '<option value="">All channels</option>' + options);
+    dom.boardChannelSelect.value = channels.find(({ channel }) => channel === app.boardChannel)?.label ?? "";
+    setHtml(dom.boardTargetChannel, options);
+    dom.boardTargetChannel.value = channels.find(({ channel }) => channel === app.sendChannel)?.label ?? "main";
+    dom.boardSendTarget.hidden = channels.length === 1 && app.sendChannel === "main" &&
+      (!app.boardChannel || app.boardChannel === "main");
+    const rows = Object.values(state.members || {}).map((member) => ({
+      member,
+      display: displayMemberName(member.name, state, blindMap),
+    }));
+    if (blind) rows.sort((a, b) => a.display.localeCompare(b.display, undefined, { numeric: true }));
+    setHtml(dom.boardMemberFilters, rows.map(({ member, display }) => {
+      const active = app.boardMemberFilters.has(member.name);
+      const selectable = !blind || blindMap.toReal.has(display) || !blindMap.toBlind.has(member.name);
+      return `<button type="button" class="filter-chip" data-filter-member="${escapeHtml(display)}" aria-pressed="${active}"${selectable ? "" : " disabled"}>${escapeHtml(display)}</button>`;
+    }).join(""));
+    const count = Number(Boolean(app.boardChannel)) + app.boardMemberFilters.size;
+    dom.boardFilterCount.hidden = count === 0;
+    dom.boardFilterCount.textContent = String(count);
+    dom.boardClearFilters.hidden = count === 0 && !app.boardSearch;
   }
 
-  function formatMessageBody(text, membersMap, validSeqs, blindMap = null) {
-    const raw = String(text || "");
-    // Split fenced code blocks first so their contents stay verbatim and escaped
-    const fenceParts = raw.split(/(```[\s\S]*?```)/g);
-    return fenceParts
-      .map((part) => {
-        if (part.startsWith("```") && part.endsWith("```") && part.length >= 6) {
-          const inner = part
-            .slice(3, -3)
-            .replace(/^[a-zA-Z0-9_-]*\r?\n/, "");
-          const safeInner = blindMap ? maskTextForBlind(inner, blindMap) : inner;
-          return `<pre class="code-block"><code>${escapeHtml(safeInner)}</code></pre>`;
-        }
-        // Split inline code spans
-        const codeParts = part.split(/(`[^`\n]+`)/g);
-        return codeParts
-          .map((seg) => {
-            if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
-              const rawCode = seg.slice(1, -1);
-              const safeCode = blindMap ? maskTextForBlind(rawCode, blindMap) : rawCode;
-              return `<code class="inline-code">${escapeHtml(safeCode)}</code>`;
-            }
-            return formatInlineTokens(seg, membersMap, validSeqs, blindMap);
-          })
-          .join("");
-      })
-      .join("");
+  function boardTextMask(blindMap, channels) {
+    if (!blindMap) return null;
+    const labels = new Map(channels.map(({ channel, label }) => [channel.toLowerCase(), label]));
+    return (text) => blindMap.mask(text, labels);
   }
 
-  function syncBoardFilterControls() {
-    const state = app.snapshot?.state;
-    const messages = app.snapshot?.messages || [];
-    if (!state) return;
-
-    const blind = isBlindModeActive(state);
-    const blindMap = blind ? buildBlindIdentityMap(state) : null;
-
-    if (dom.boardBlindBtn) {
-      dom.boardBlindBtn.hidden = !isBlindCapable(state);
-      dom.boardBlindBtn.setAttribute("aria-pressed", blind ? "true" : "false");
-      dom.boardBlindBtn.textContent = blind ? "Blind Board: On" : "Blind Board";
-    }
-    if (dom.boardRevealBtn) {
-      dom.boardRevealBtn.hidden = state.phase !== "sealed";
-      dom.boardRevealBtn.disabled = app.revealingSwarm;
-    }
-
-    const channels = new Set(Object.keys(state.channels || { main: {} }));
-    for (const msg of messages) {
-      if (msg.channel) channels.add(msg.channel);
-    }
-    const members = Object.values(state.members || {});
-    const sig = [
-      blind ? "1" : "0",
-      [...channels].sort().join(","),
-      members.map((m) => `${m.name}:${m.provider}`).join(","),
-      [...app.boardMemberFilters].sort().join(","),
-      app.boardChannel,
-    ].join("||");
-
-    if (sig !== app.lastFilterSig) {
-      app.lastFilterSig = sig;
-      if (dom.boardChannelSelect) {
-        dom.boardChannelSelect.innerHTML = [
-          `<option value="">All channels</option>`,
-          ...[...channels].sort().map(
-            (ch) =>
-              `<option value="${escapeHtml(ch)}"${app.boardChannel === ch ? " selected" : ""}>#${escapeHtml(ch)}</option>`,
-          ),
-        ].join("");
-      }
-      if (dom.boardMemberFilters) {
-        dom.boardMemberFilters.innerHTML = members
-          .map((m) => {
-            const active = app.boardMemberFilters.has(m.name);
-            const dispName = displayMemberName(m.name, state, blindMap);
-            const dispProv = blind && m.name !== "coordinator" ? "mock" : m.provider;
-            return `<button type="button" class="filter-chip" data-filter-member="${escapeHtml(m.name)}" aria-pressed="${active ? "true" : "false"}">
-              <span class="provider-dot" data-provider="${escapeHtml(dispProv)}"${blind && m.name !== "coordinator" ? "" : providerStyleAttr(m.provider)}></span>
-              <span>${escapeHtml(dispName)}</span>
-            </button>`;
-          })
-          .join("");
-      }
-    }
-
-    const activeFilters =
-      (app.boardChannel ? 1 : 0) + app.boardMemberFilters.size;
-    if (dom.boardFilterCount) {
-      dom.boardFilterCount.hidden = activeFilters === 0;
-      dom.boardFilterCount.textContent = String(activeFilters);
-    }
-    if (dom.boardClearFilters) {
-      dom.boardClearFilters.hidden = activeFilters === 0 && !app.boardSearch;
-    }
-    if (dom.boardTargetChannel) {
-      dom.boardTargetChannel.textContent = `#${app.boardChannel || "main"}`;
-    }
+  function boardMessagePreview(value, mask, limit = 240) {
+    const preview = formatMessagePreview(value, mask);
+    return preview.length > limit ? `${preview.slice(0, limit).trimEnd()}…` : preview;
   }
 
-  function renderBoard(isIncremental = false) {
+  function renderBoard() {
     const snap = app.snapshot;
-    if (!snap?.state || !dom.boardFeed) return;
+    if (!snap?.state) return;
 
     const state = snap.state;
     const blind = isBlindModeActive(state);
     const blindMap = blind ? buildBlindIdentityMap(state) : null;
+    const channels = boardChannels();
+    const advanced = advancedDetails(state);
+    const membersMap = state.members || {};
+    const replies = snap.messages;
+    const validSeqs = new Set(replies.map(({ seq }) => seq));
+    const mentions = new Set(["all", ...Object.keys(membersMap)
+      .map((name) => displayMemberName(name, state, blindMap).toLowerCase())]);
+    const mask = boardTextMask(blindMap, channels);
+    const clean = (value) => mask ? mask(String(value ?? "")) : String(value ?? "");
 
     renderSealedComposerHints(state);
-    syncMentionChips();
-    syncBoardFilterControls();
-
-    const allMessages = snap.messages || [];
-    const membersMap = state.members || {};
-    const validSeqs = new Set(allMessages.map((m) => m.seq));
+    syncBoardFilterControls(state, blindMap, channels);
+    const goal = clean(state.goal?.line || state.goal?.title || state.title);
+    setHtml(dom.boardGoal, `<span class="board-goal-status">${escapeHtml(swarmStatus(state))}</span><span class="board-goal-text" title="${escapeHtml(goal)}">${escapeHtml(goal)}</span>`);
 
     const query = app.boardSearch.trim().toLowerCase();
-    const filtered = allMessages.filter((msg) => {
-      if (app.boardChannel && (msg.channel || "main") !== app.boardChannel) {
-        return false;
-      }
-      if (app.boardMemberFilters.size > 0) {
-        const hitAuthor = app.boardMemberFilters.has(msg.agent);
-        const hitMention = (msg.mentions || []).some((mn) =>
-          app.boardMemberFilters.has(mn),
-        );
-        if (!hitAuthor && !hitMention) return false;
-      }
-      if (query) {
-        const dispAgent = displayMemberName(msg.agent, state, blindMap);
-        const searchableText = blindMap ? maskTextForBlind(msg.text, blindMap) : msg.text;
-        const hay = `${dispAgent} #${msg.seq} ${searchableText} ${(msg.tags || []).join(" ")}`.toLowerCase();
-        if (!hay.includes(query)) return false;
-      }
-      return true;
+    const visible = replies.filter((msg) => {
+      if (app.boardChannel && (msg.channel || "main") !== app.boardChannel) return false;
+      if (app.boardMemberFilters.size && !app.boardMemberFilters.has(msg.agent) &&
+          !(msg.mentions || []).some((name) => app.boardMemberFilters.has(name))) return false;
+      return !query || `${displayMemberName(msg.agent, state, blindMap)} #${msg.seq} ${clean(msg.text)} ${advanced ? (msg.tags || []).join(" ") : ""}`.toLowerCase().includes(query);
     });
 
-    if (filtered.length === 0) {
-      dom.boardFeed.innerHTML = `<div class="board-empty">${
-        allMessages.length === 0
-          ? "No messages posted yet. Send a message below with @member to kick off the swarm."
-          : "No messages match your current search or filters."
-      }</div>`;
+    const memberSignature = Object.values(membersMap).map(({ name, provider, model, role, effort }) =>
+      [name, provider, model, role, effort, displayMemberName(name, state, blindMap)]);
+    const renderKey = JSON.stringify([state.id, blind, advanced, memberSignature,
+      channels, visible.map(({ seq, text }) => [seq, text]), [...validSeqs], [...app.expandedSeqs]]);
+    if (renderKey === app.boardRenderKey) {
+      updateJumpLatestPill();
+      return;
+    }
+    app.boardRenderKey = renderKey;
+    const prevScrollTop = dom.boardFeed.scrollTop;
+    if (!visible.length) {
+      setHtml(dom.boardFeed, `<div class="board-empty">${replies.length
+        ? "No posts match these filters." : "No posts yet. Mention a worker to start the conversation."}</div>`);
       updateJumpLatestPill();
       return;
     }
 
-    // Group consecutive posts by same agent + channel within GROUP_WINDOW_MS
     const groups = [];
-    for (const msg of filtered) {
-      const prev = groups.at(-1);
-      const msgTime = msg.time ? new Date(msg.time).getTime() : 0;
-      const prevLast = prev?.items.at(-1);
-      const prevTime = prevLast?.time ? new Date(prevLast.time).getTime() : 0;
-      const sameGroup =
-        prev &&
-        prev.agent === msg.agent &&
-        prev.channel === (msg.channel || "main") &&
-        Math.abs(msgTime - prevTime) <= GROUP_WINDOW_MS;
-      if (sameGroup) {
-        prev.items.push(msg);
-      } else {
-        groups.push({
-          agent: msg.agent,
-          channel: msg.channel || "main",
-          items: [msg],
-        });
-      }
+    for (const msg of visible) {
+      const group = groups.at(-1);
+      const prior = group?.items.at(-1);
+      if (prior?.agent === msg.agent && prior.channel === msg.channel &&
+          Math.abs(Date.parse(msg.time) - Date.parse(prior.time)) <= GROUP_WINDOW_MS) group.items.push(msg);
+      else groups.push({ agent: msg.agent, channel: msg.channel || "main", items: [msg] });
     }
 
-    const prevScrollTop = dom.boardFeed.scrollTop;
-
-    dom.boardFeed.innerHTML = groups
-      .map((g) => {
-        const member = membersMap[g.agent];
-        const isCoord = g.agent === "coordinator" || member?.provider === "human";
-        const provider =
-          blind && !isCoord
-            ? "mock"
-            : member?.provider || (g.agent === "coordinator" ? "human" : "mock");
-        const dispAuthor = displayMemberName(g.agent, state, blindMap);
-        const metaStr = member
-          ? isCoord
-            ? "coordinator"
-            : blind
-              ? "blind contestant"
-              : `${member.model || member.provider}${member.role ? ` · ${member.role}` : ""}`
-          : "";
-
-        const itemsHtml = g.items
-          .map((msg) => {
-            const text = String(msg.text || "");
-            const lineCount = text.split("\n").length;
-            const isLong =
-              text.length > LONG_POST_CHARS || lineCount > LONG_POST_LINES;
-            const isExpanded = app.expandedSeqs.has(msg.seq);
-            const collapsedClass = isLong && !isExpanded ? " is-collapsed" : "";
-            const tagsHtml = (msg.tags || [])
-              .map(
-                (t) =>
-                  `<span class="tag-badge" data-tag="${escapeHtml(String(t).toLowerCase())}">[${escapeHtml(t)}]</span>`,
-              )
-              .join("");
-
-            return `<div class="msg-item" id="msg-seq-${escapeHtml(String(msg.seq))}" data-seq="${escapeHtml(String(msg.seq))}">
-              <div class="msg-item-meta">
-                <div class="msg-meta-left">
-                  <button type="button" class="seq-anchor" data-cite-seq="${escapeHtml(String(msg.seq))}" title="Insert #${escapeHtml(String(msg.seq))} citation into composer">#${escapeHtml(String(msg.seq))}</button>
-                  ${tagsHtml}
-                </div>
-                <div class="msg-meta-right">
-                  <span class="msg-time" title="${escapeHtml(msg.time || "")}">${escapeHtml(formatShortTime(msg.time))}</span>
-                </div>
+    const smallBoard = window.matchMedia("(max-width: 520px)").matches;
+    const html = groups.map(({ agent, channel, items }) => {
+      const member = membersMap[agent];
+      const provider = member?.provider || (agent === "coordinator" || agent === "system" ? "human" : "mock");
+      const label = displayMemberName(agent, state, blindMap);
+      const model = advanced ? [member?.model, member?.effort, member?.role].filter(Boolean).join(" · ") : "";
+      const channelLabel = channels.find((item) => item.channel === channel)?.label;
+      return `<article class="msg-group">
+        ${items.map((msg) => {
+          const seq = Number(msg.seq);
+          const bodyId = `msg-body-${seq}`;
+          const raw = String(msg.text || "");
+          const lines = raw.split(/\r?\n/);
+          const limit = smallBoard ? 1250 : LONG_POST_CHARS;
+          const isLong = raw.length > limit || lines.length > LONG_POST_LINES;
+          const expanded = app.expandedSeqs.has(seq);
+          const text = isLong && !expanded ? lines.slice(0, LONG_POST_LINES).join("\n").slice(0, limit) : raw;
+          return `<div class="msg-item" id="msg-seq-${seq}" data-seq="${seq}" tabindex="-1">
+            <header class="msg-group-header">
+              <div class="msg-author-wrap">
+                <strong class="msg-author">${escapeHtml(label)}</strong>
+                ${providerDot(provider, blind, label)}
+                <span class="msg-time" aria-hidden="true">·</span>
+                <time class="msg-time" datetime="${escapeHtml(msg.time || "")}" title="${escapeHtml(formatShortTime(msg.time))}">${escapeHtml(formatRelativeTime(msg.time))}</time>
+                ${channel !== "main" ? `<span class="msg-channel-pill">#${escapeHtml(channelLabel)}</span>` : ""}
+                ${model ? `<span class="msg-author-meta">${escapeHtml(model)}</span>` : ""}
+                ${advanced ? (msg.tags || []).map((tag) => `<span class="tag-badge">${escapeHtml(tag)}</span>`).join("") : ""}
               </div>
-              <div class="msg-body${collapsedClass}">${formatMessageBody(text, membersMap, validSeqs, blindMap)}</div>
-              ${
-                isLong
-                  ? `<button type="button" class="btn btn-ghost msg-expand-btn" data-toggle-expand="${escapeHtml(String(msg.seq))}">${isExpanded ? "Show less" : "Show more"}</button>`
-                  : ""
-              }
-            </div>`;
-          })
-          .join("");
+              <button type="button" class="seq-anchor" data-cite-seq="${seq}" aria-label="Cite post #${seq}">#${seq}</button>
+            </header>
+            <div class="msg-body" id="${bodyId}">${formatMessageBody(text, { mentions, validSeqs, mask })}</div>
+            ${isLong ? `<button type="button" class="btn btn-ghost msg-expand-btn" aria-controls="${bodyId}" aria-expanded="${expanded}" data-toggle-expand="${seq}">${expanded
+              ? "Show less" : `Show more (${lines.length} line${lines.length === 1 ? "" : "s"})`}</button>` : ""}
+          </div>`;
+        }).join("")}
+      </article>`;
+    }).join("");
 
-        return `<article class="msg-group" data-provider="${escapeHtml(provider)}"${blind && !isCoord ? "" : providerStyleAttr(provider)}>
-          <div class="msg-group-header">
-            <div class="msg-author-wrap">
-              <span class="provider-dot" data-provider="${escapeHtml(provider)}"${blind && !isCoord ? "" : providerStyleAttr(provider)}></span>
-              <span class="msg-author">${escapeHtml(dispAuthor)}</span>
-              ${metaStr ? `<span class="msg-author-meta">${escapeHtml(metaStr)}</span>` : ""}
-            </div>
-            ${
-              g.channel !== "main"
-                ? `<span class="msg-channel-pill">#${escapeHtml(g.channel)}</span>`
-                : ""
-            }
-          </div>
-          ${itemsHtml}
-        </article>`;
-      })
-      .join("");
-
-    if (app.followLatest) {
-      scrollBoardToBottom(isIncremental);
-    } else {
-      dom.boardFeed.scrollTop = prevScrollTop;
+    setHtml(dom.boardFeed, html);
+    if (!dom.panels.board.hidden) {
+      if (app.followLatest) scrollBoardToBottom();
+      else dom.boardFeed.scrollTop = prevScrollTop;
     }
     updateJumpLatestPill();
   }
 
   function isFeedNearBottom() {
-    if (!dom.boardFeed) return true;
-    const gap =
-      dom.boardFeed.scrollHeight -
-      dom.boardFeed.scrollTop -
-      dom.boardFeed.clientHeight;
-    return gap <= 48;
+    return dom.boardFeed.scrollHeight - dom.boardFeed.scrollTop - dom.boardFeed.clientHeight <= 48;
   }
 
   function scrollBoardToBottom(smooth = false) {
-    if (!dom.boardFeed) return;
     app.unseenCount = 0;
-    dom.boardFeed.scrollTo({
-      top: dom.boardFeed.scrollHeight,
-      behavior: smooth ? "smooth" : "auto",
-    });
+    dom.boardFeed.scrollTo({ top: dom.boardFeed.scrollHeight, behavior: smooth ? scrollBehavior() : "auto" });
     updateJumpLatestPill();
   }
 
-  function setFollowLatest(enabled) {
-    app.followLatest = Boolean(enabled);
-    if (dom.boardFollowBtn) {
-      dom.boardFollowBtn.setAttribute(
-        "aria-pressed",
-        app.followLatest ? "true" : "false",
-      );
-    }
-    if (app.followLatest) {
-      scrollBoardToBottom(true);
-    } else {
-      updateJumpLatestPill();
-    }
+  function updateJumpLatestPill() {
+    dom.btnJumpLatest.hidden = app.activeTab !== "board" || (isFeedNearBottom() && !app.unseenCount);
+    dom.jumpLatestLabel.textContent = app.unseenCount ? "New posts" : "Jump to latest";
+    if (app.unseenCount) dom.btnJumpLatest.setAttribute("aria-label", `Jump to latest, ${app.unseenCount} new posts`);
+    else dom.btnJumpLatest.removeAttribute("aria-label");
   }
 
-  function updateJumpLatestPill() {
-    if (!dom.btnJumpLatest || !dom.jumpLatestLabel) return;
-    const show =
-      app.activeTab === "board" && (!isFeedNearBottom() || app.unseenCount > 0);
-    dom.btnJumpLatest.hidden = !show;
-    dom.jumpLatestLabel.textContent =
-      app.unseenCount > 0
-        ? `${app.unseenCount} new post${app.unseenCount === 1 ? "" : "s"}`
-        : "Jump to latest";
+  function clearBoardFilters() {
+    app.boardSearch = "";
+    app.boardChannel = "";
+    app.boardMemberFilters.clear();
+    dom.boardSearch.value = "";
   }
 
   function jumpToSeq(seq) {
     const seqNum = Number(seq);
-    if (!Number.isFinite(seqNum)) return;
-    if (app.activeTab !== "board") {
-      switchTab("board");
-    }
-    setFollowLatest(false);
-
+    if (!Number.isSafeInteger(seqNum)) return;
+    app.followLatest = false;
+    if (app.activeTab !== "board") switchTab("board");
     let target = document.getElementById(`msg-seq-${seqNum}`);
     if (!target) {
-      // Clear filters if target post was filtered out
-      app.boardSearch = "";
-      app.boardChannel = "";
-      app.boardMemberFilters.clear();
-      if (dom.boardSearch) dom.boardSearch.value = "";
-      app.lastFilterSig = "";
-      renderBoard(false);
+      clearBoardFilters();
+      renderBoard();
       target = document.getElementById(`msg-seq-${seqNum}`);
     }
     if (!target) {
-      showToast(`Post #${seqNum} not found on board.`, "warn");
+      showToast(`Post #${seqNum} is outside the loaded Board history.`, "warn");
       return;
     }
-
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
     target.classList.remove("flash-highlight");
-    void target.offsetWidth; // trigger reflow for replay
+    void target.offsetWidth;
     target.classList.add("flash-highlight");
+    updateJumpLatestPill();
   }
 
-  function insertMentionInto(textarea, mention) {
-    if (!textarea) return;
-    const start = textarea.selectionStart ?? textarea.value.length;
-    const end = textarea.selectionEnd ?? textarea.value.length;
-    const before = textarea.value.slice(0, start);
-    const after = textarea.value.slice(end);
-    const padBefore = before && !/\s$/.test(before) ? " " : "";
-    const insertion = `${padBefore}${mention} `;
-    textarea.value = before + insertion + after;
-    const caret = before.length + insertion.length;
-    textarea.focus();
-    textarea.setSelectionRange(caret, caret);
+  function setCitationPreview(button) {
+    const msg = app.snapshot?.messages.find(({ seq }) => seq === Number(button.dataset.jumpSeq));
+    if (!msg) return;
+    const state = app.snapshot.state;
+    const blindMap = isBlindModeActive(state) ? buildBlindIdentityMap(state) : null;
+    const text = boardMessagePreview(msg.text, boardTextMask(blindMap, boardChannels()), 130);
+    button.title = `${displayMemberName(msg.agent, state, blindMap)} · ${text}`;
   }
 
-  // --------------------------------------------------------------------------
-  // TAB 3: Members (Ordered Active -> Waiting -> Killed, Actions, Activity Log)
-  // --------------------------------------------------------------------------
+  function draftKey(swarmId = app.activeSwarmId, channel = app.sendChannel) {
+    return JSON.stringify([swarmId, channel]);
+  }
+
+  function draftForDisplay(value) {
+    if (!isBlindModeActive()) return value;
+    return boardTextMask(buildBlindIdentityMap(app.snapshot.state), boardChannels())(value);
+  }
+
+  function draftForSending(value) {
+    if (!isBlindModeActive()) return value;
+    const unmasked = buildBlindIdentityMap(app.snapshot?.state).unmaskMentions(value);
+    const channels = new Map(boardChannels().map(({ channel, label }) => [label, channel]));
+    return unmasked.replace(/@#(channel-\d+)\b/g, (mention, name) =>
+      channels.has(name) ? `@#${channels.get(name)}` : mention);
+  }
+
+  function rememberDraft() {
+    if (app.snapshot?.state?.id !== app.activeSwarmId || !app.activeSwarmId) return;
+    const key = draftKey();
+    const oldValue = app.drafts.get(key) || "";
+    const value = dom.boardComposerInput.value;
+    if (draftForDisplay(oldValue) === value) return;
+    if (value) app.drafts.set(key, draftForSending(value));
+    else app.drafts.delete(key);
+  }
+
+  function showDraft() {
+    dom.boardComposerInput.value = draftForDisplay(app.drafts.get(draftKey()) || "");
+    dom.boardComposerSend.disabled = !app.snapshot || app.sendingDrafts.has(draftKey());
+    dom.mentionSuggestions.hidden = true;
+  }
+
+  function insertComposerText(text, start = dom.boardComposerInput.selectionStart) {
+    const input = dom.boardComposerInput;
+    const prefix = start && !/\s/.test(input.value[start - 1]) ? " " : "";
+    input.setRangeText(`${prefix}${text}`, start, input.selectionEnd, "end");
+    input.focus();
+    rememberDraft();
+  }
+
+  function showMentionSuggestions() {
+    const input = dom.boardComposerInput;
+    const before = input.value.slice(0, input.selectionStart);
+    const blind = isBlindModeActive();
+    const typed = before.match(blind ? /(?:^|\s)@(Candidate [A-Za-z0-9]*|[A-Za-z0-9_-]*)$/i
+      : /(?:^|\s)@([A-Za-z0-9_-]*)$/);
+    const state = app.snapshot?.state;
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
+    const names = ["all", ...Object.values(state?.members || {}).filter((member) =>
+      member.name !== "coordinator" && !member.killed && (!blind || blindMap.toReal.has(blindMap.toBlind.get(member.name))))
+      .map(({ name }) => displayMemberName(name, state, blindMap)).sort()];
+    const matches = typed ? names.filter((name) => name.toLowerCase().startsWith(typed[1].toLowerCase())).slice(0, 8) : [];
+    dom.mentionSuggestions.hidden = matches.length === 0;
+    if (matches.length) {
+      const start = input.selectionStart - typed[1].length - 1;
+      setHtml(dom.mentionSuggestions, matches.map((name) => `<button type="button" class="btn btn-ghost btn-sm" data-mention-value="${escapeHtml(name)}" data-mention-start="${start}">@${escapeHtml(name)}</button>`).join(""));
+    }
+  }
+
   function buildCatalogOptionsHtml(
     selectedProvider,
     selectedModel,
@@ -2898,192 +2272,87 @@
 
   function renderMembers() {
     const state = app.snapshot?.state;
-    if (!state || !dom.membersGrid) return;
-
-    // Avoid blowing away an actively open <select> dropdown in the members grid
-    if (
-      document.activeElement &&
-      dom.membersGrid.contains(document.activeElement) &&
-      document.activeElement.tagName === "SELECT"
-    ) {
-      return;
-    }
-
-    const allMembers = Object.values(state.members || {});
-    const killedCount = allMembers.filter((m) => m.killed).length;
-    const activeWorkers = allMembers.filter(
-      (m) => m.name !== "coordinator" && m.provider !== "human" && !m.killed,
-    ).length;
-    const hasCoordinator = allMembers.some(
-      (m) => m.name === "coordinator" || m.provider === "human",
-    );
-
-    if (dom.membersSummaryCount) {
-      const parts = [
-        `${activeWorkers} worker${activeWorkers === 1 ? "" : "s"}`,
-      ];
-      if (hasCoordinator) parts.push("+coordinator");
-      if (killedCount > 0) parts.push(`${killedCount} killed`);
-      dom.membersSummaryCount.textContent = parts.join(" · ");
-    }
-    if (dom.killedCountLabel) {
-      dom.killedCountLabel.textContent = `(${killedCount})`;
-    }
-
-    const isBakeoff = Boolean(state.bakeoff);
-    if (dom.btnToggleAddMember) {
-      dom.btnToggleAddMember.hidden = isBakeoff;
-    }
-    if (isBakeoff && app.addDrawerOpen && dom.addMemberDrawer) {
+    if (!state) return;
+    const blind = isBlindModeActive(state);
+    const advanced = advancedDetails(state);
+    if (dom.membersGrid.contains(document.activeElement) && document.activeElement.tagName === "SELECT" && !blind) return;
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
+    const all = Object.values(state.members || {});
+    const removed = all.filter((member) => member.killed).length;
+    dom.toggleShowKilled.closest("label").hidden = removed === 0;
+    dom.killedCountLabel.textContent = "";
+    dom.membersSummaryCount.textContent = "";
+    dom.btnToggleGc.hidden = !advanced;
+    dom.gcDrawer.hidden = !advanced || !app.gcDrawerOpen;
+    dom.btnToggleAddMember.hidden = blind || Boolean(state.bakeoff);
+    if (dom.btnToggleAddMember.hidden) {
       app.addDrawerOpen = false;
       dom.addMemberDrawer.hidden = true;
-      dom.btnToggleAddMember?.setAttribute("aria-expanded", "false");
+      dom.btnToggleAddMember.setAttribute("aria-expanded", "false");
     }
 
-    const visible = allMembers
-      .filter((m) => app.showKilled || !m.killed)
-      .sort((a, b) => {
-        const rank = (m) => {
-          if (m.killed || m.status === "killed") return 5;
-          if (m.status === "working") return 0;
-          if (m.status === "error") return 1;
-          if (m.name === "coordinator") return 4;
-          if (m.status === "paused") return 3;
-          return 2; // waiting
-        };
-        return rank(a) - rank(b) || a.name.localeCompare(b.name);
-      });
-
-    if (visible.length === 0) {
-      dom.membersGrid.innerHTML =
-        '<div class="card"><span class="hint-text">No members to display.</span></div>';
-      return;
-    }
-
-    dom.membersGrid.innerHTML = visible
-      .map((m) => {
-        const isCoord = m.name === "coordinator" || m.provider === "human";
-        const isKilled = Boolean(m.killed);
-        const isWorking = m.status === "working";
-        const tokens = m.tokens || {};
-        const totalIn = Number(tokens.input) || 0;
-        const cacheRead = Number(tokens.cache_read) || 0;
-        const output = Number(tokens.output) || 0;
-        const nonCached = Math.max(0, totalIn - cacheRead);
-        const log = Array.isArray(m.activity_log) ? m.activity_log : [];
-        const logExpanded = app.expandedLogs.has(m.name);
-        const confirmingKill = app.pendingKills.has(m.name);
-
-        const activityHtml = isWorking
-          ? `<div class="activity-shimmer">
-              <span class="status-dot" style="background:var(--ok)"></span>
-              <span class="activity-shimmer-text" data-member-activity="${escapeHtml(m.name)}">${escapeHtml(m.activity || "Working...")}</span>
-            </div>`
-          : "";
-
-        const errorHtml =
-          m.last_error && !isKilled
-            ? `<div class="member-error-box">${escapeHtml(m.last_error)}</div>`
-            : "";
-
-        const failoverHtml =
-          m.failover && !isKilled
-            ? `<div class="failover-badge">
-                <span>⚠ Auto-failover from <strong>${escapeHtml(m.failover.from_provider)}/${escapeHtml(m.failover.from_model)}</strong> (${escapeHtml(m.failover.reason || "error")}${m.failover.cost_delta === "higher" ? " · HIGHER COST" : ""})${m.failover.fix_command ? ` — run <code>${escapeHtml(m.failover.fix_command)}</code>` : ""}</span>
-              </div>`
-            : "";
-
-        const worktreeBadge = m.worktree
-          ? `<span class="pill" title="${escapeHtml(m.worktree)}">worktree${m.branch ? `: ${escapeHtml(m.branch)}` : ""}</span>`
-          : "";
-
-        const mcpBadge =
-          Array.isArray(m.allow_mcp) && m.allow_mcp.length > 0
-            ? `<span class="pill pill-cap-mcp" title="Allowed Worker MCP profiles">MCP: ${escapeHtml(m.allow_mcp.join(", "))}</span>`
-            : "";
-
-        const retryBtn =
-          m.status === "error" || m.last_error
-            ? `<button type="button" class="btn btn-primary btn-sm" data-retry-member="${escapeHtml(m.name)}" title="Retry member with preserved unread messages">Retry</button>`
-            : "";
-
-        const actionsHtml =
-          !isCoord && !isKilled
-            ? `<div class="member-actions">
-                <select class="select-input model-switch-select" data-switch-member="${escapeHtml(m.name)}" aria-label="Switch model for ${escapeHtml(m.name)}"${isBakeoff ? ' disabled title="Model switching is locked during active Bake-Off tournaments"' : ""}>
-                  ${buildCatalogOptionsHtml(m.provider, m.model, m.effort)}
-                </select>
-                ${retryBtn}
-                <button type="button" class="btn btn-secondary btn-sm" data-stop-member="${escapeHtml(m.name)}" title="Abort active turn and clear queued wakeups">Stop</button>
-                <button type="button" class="btn btn-danger btn-sm" data-kill-member="${escapeHtml(m.name)}">${confirmingKill ? "Confirm Kill?" : "Kill"}</button>
-              </div>`
-            : "";
-
-        return `<article class="member-card" data-member-card="${escapeHtml(m.name)}" data-status="${escapeHtml(m.status || "waiting")}" data-killed="${isKilled ? "true" : "false"}">
-          <div class="member-head">
-            <div class="member-title-col">
-              <div class="member-name-row">
-                <span class="provider-dot" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}></span>
-                <span class="member-name">${escapeHtml(m.name)}</span>
-                <span class="pill">${escapeHtml(m.role || "worker")}</span>
-              </div>
-              <div class="member-badges">
-                <span class="pill pill-provider" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}>${escapeHtml(m.provider)} · ${escapeHtml(m.model || "default")}${m.effort ? ` · ${escapeHtml(m.effort)}` : ""}</span>
-                <span class="pill">${escapeHtml(m.mode || "write")}</span>
-                ${worktreeBadge}
-                ${mcpBadge}
-              </div>
-            </div>
-            <span class="pill pill-status-${escapeHtml(m.status || "waiting")}">${escapeHtml(m.status || "waiting")}</span>
+    const visible = all.filter((member) => (app.showKilled || !member.killed) && (advanced || member.provider !== "human"))
+      .sort((a, b) => Number(a.killed) - Number(b.killed) ||
+        displayMemberName(a.name, state, blindMap).localeCompare(displayMemberName(b.name, state, blindMap), undefined, { numeric: true }));
+    const html = visible.map((member) => {
+      const coordinator = member.provider === "human" || member.name === "coordinator";
+      const name = displayMemberName(member.name, state, blindMap);
+      const key = escapeHtml(name);
+      const canManage = !blind && !coordinator && !member.killed;
+      const tokens = member.tokens || {};
+      const nonCached = Math.max(0, (Number(tokens.input) || 0) - (Number(tokens.cache_read) || 0));
+      const log = member.activity_log ?? [];
+      const modelId = `switch-model-${key}`;
+      const hasDetails = !blind && (member.brief || member.last_error || member.activity || advanced);
+      const summary = `${memberIdentity(member, name, blind)}
+        <span class="team-detail"><span class="member-role">${escapeHtml(blind ? "Contestant" : member.role || "worker")}</span>
+          ${blind ? "" : memberActivity(member, "data-member-activity")}</span>
+        ${workerStatusPill(member)}`;
+      const details = hasDetails ? `<details class="member-disclosure" data-preserve-key="member-${key}">
+        <summary class="member-summary">${summary}</summary>
+        <div class="member-row-detail">
+          ${member.brief ? `<p class="member-brief">${escapeHtml(member.brief)}</p>` : ""}
+          ${member.last_error && !member.killed ? `<p class="member-error-box">${escapeHtml(member.last_error)}</p>` : ""}
+          ${advanced ? `<dl class="member-metrics">
+            <div><dt>Route</dt><dd>${escapeHtml([member.model, member.effort, member.mode].filter(Boolean).join(" · "))}</dd></div>
+            <div><dt>Rounds &amp; posts</dt><dd>${escapeHtml(String(member.board_turns ?? member.turns ?? 0))} rounds · ${escapeHtml(String(member.posts ?? 0))} posts</dd></div>
+            <div><dt>Usage</dt><dd>${escapeHtml(formatTokens(nonCached))} new · ${escapeHtml(formatTokens(tokens.cache_read))} cached · ${escapeHtml(formatTokens(tokens.output))} output · ${escapeHtml(formatDuration(member.wall_ms))}</dd></div>
+            ${member.worktree ? `<div><dt>Worktree</dt><dd>${escapeHtml(member.worktree)}${member.branch ? ` · ${escapeHtml(member.branch)}` : ""}</dd></div>` : ""}
+            ${member.allow_mcp?.length ? `<div><dt>Worker MCP</dt><dd>${escapeHtml(member.allow_mcp.join(", "))}</dd></div>` : ""}
+            ${member.failover ? `<div><dt>Rerouted from</dt><dd>${escapeHtml([member.failover.from_provider, member.failover.from_model].filter(Boolean).join(" · "))}</dd></div>` : ""}
+            ${member.errors ? `<div><dt>Errors</dt><dd>${Number(member.errors)}</dd></div>` : ""}
+          </dl>
+          <details data-preserve-key="activity-${key}"><summary data-member-log-count="${key}">Recent activity${log.length ? ` (${log.length})` : ""}</summary>
+            <ul class="activity-timeline" data-member-log="${key}">${renderActivityLogItems(log)}</ul></details>` : ""}
+        </div>
+      </details>` : `<div class="member-summary">${summary}</div>`;
+      return `<article class="member-row${canManage ? " has-actions" : ""}" data-member-card="${key}">
+        ${details}
+        ${canManage ? `<details class="row-menu" data-preserve-key="actions-${key}">
+          <summary class="btn btn-icon" aria-label="Actions for ${key}">⋯</summary>
+          <div class="row-menu-content">
+            ${state.bakeoff ? "" : `<details data-preserve-key="model-${key}">
+              <summary>Switch model</summary>
+              <label class="sr-only" for="${modelId}">Model for ${key}</label>
+              <select id="${modelId}" name="${modelId}" class="select-input model-switch-select" data-switch-member="${key}">
+                ${buildCatalogOptionsHtml(member.provider, member.model, member.effort)}
+              </select>
+            </details>`}
+            ${member.status === "error" || member.last_error ? `<button type="button" data-retry-member="${key}">Retry turn</button>` : ""}
+            <button type="button" data-stop-member="${key}"${member.status === "working" ? "" : " disabled"}>Stop turn</button>
+            <button type="button" data-kill-member="${key}">Remove from swarm…</button>
           </div>
-
-          ${m.brief ? `<p class="member-brief" title="${escapeHtml(m.brief)}">${escapeHtml(m.brief)}</p>` : ""}
-          ${failoverHtml}
-          ${activityHtml}
-          ${errorHtml}
-
-          <div class="member-stats">
-            <div class="stat-cell" title="${escapeHtml(m.provider_steps ? `${m.provider_steps} internal tool steps` : "Board turns")}">
-              <span class="stat-label">Rounds</span>
-              <span class="stat-value">${escapeHtml(String(m.board_turns ?? m.turns ?? 0))}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">Posts</span>
-              <span class="stat-value">${escapeHtml(String(m.posts || 0))}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">Tokens</span>
-              <span class="stat-value">${escapeHtml(formatTokens(nonCached + output))}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">Elapsed</span>
-              <span class="stat-value">${escapeHtml(formatDuration(m.wall_ms || 0))}</span>
-            </div>
+        </details>` : ""}
+        ${canManage && app.pendingRemoval === member.name ? `<div class="apply-confirm-bar member-remove-confirm" role="group" aria-label="Remove ${key} from swarm">
+          <p>Ends any active turn, discards queued wakeups, and removes active membership. ${member.worktree && !member.attempt_id ? "An eligible clean worktree can also be removed." : ""}</p>
+          <div class="apply-confirm-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-cancel-remove="${key}">Cancel</button>
+            <button type="button" class="btn btn-danger btn-sm" data-confirm-remove="${key}">Remove from swarm</button>
           </div>
-
-          <div class="member-tokens-line">
-            <span>new ${escapeHtml(formatTokens(nonCached))} · cache ${escapeHtml(formatTokens(cacheRead))} · out ${escapeHtml(formatTokens(output))}</span>
-            ${m.errors ? `<span style="color:var(--danger)">${escapeHtml(String(m.errors))} err</span>` : ""}
-          </div>
-
-          ${
-            !isCoord
-              ? `<div class="activity-accordion">
-                  <button type="button" class="activity-toggle-btn" data-toggle-log="${escapeHtml(m.name)}" aria-expanded="${logExpanded ? "true" : "false"}">
-                    <span data-member-log-count="${escapeHtml(m.name)}">Recent activity (${escapeHtml(String(log.length))})</span>
-                    <span>${logExpanded ? "▾" : "▸"}</span>
-                  </button>
-                  <ul class="activity-timeline" data-member-log="${escapeHtml(m.name)}" ${logExpanded ? "" : "hidden"}>
-                    ${renderActivityLogItems(log)}
-                  </ul>
-                </div>`
-              : ""
-          }
-
-          ${actionsHtml}
-        </article>`;
-      })
-      .join("");
+        </div>` : ""}
+      </article>`;
+    }).join("");
+    setHtml(dom.membersGrid, html || '<p class="hint-text">No members to display.</p>');
   }
 
   function syncAddMemberGuardrails() {
@@ -3263,17 +2532,6 @@
       dom.graphHost.innerHTML = "";
       api.mount(dom.graphHost, {
         theme: getEffectiveTheme(),
-        onSelectMember: (memberName) => {
-          if (!memberName) return;
-          if (isBlindModeActive(app.snapshot?.state)) return;
-          switchTab("members");
-          const card = dom.membersGrid?.querySelector(
-            `[data-member-card="${CSS.escape(memberName)}"]`,
-          );
-          if (card) {
-            card.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        },
         onSelectSeq: (seq) => {
           if (seq) jumpToSeq(seq);
         },
@@ -3296,72 +2554,52 @@
   function buildBlindedGraphSnapshot(snap) {
     const state = snap.state;
     const blindMap = buildBlindIdentityMap(state);
-    const members = {};
-    for (const [key, m] of Object.entries(state.members || {})) {
-      const isCoord = key === "coordinator" || m.provider === "human";
-      const mapped = isCoord ? key : (blindMap.toBlind.get(key) || key);
-      members[mapped] = {
-        ...m,
-        name: mapped,
-        provider: isCoord ? m.provider : "mock",
-        model: isCoord ? m.model : "masked",
-        effort: isCoord ? m.effort : "",
-        role: isCoord ? m.role : "contestant",
-        worktree: isCoord ? m.worktree : null,
-        branch: isCoord ? m.branch : null,
-        failover: isCoord ? m.failover : null,
-      };
-    }
-    const messages = (snap.messages || []).map((msg) => ({
-      ...msg,
-      agent: blindMap.toBlind.get(msg.agent) || msg.agent,
-      mentions: (msg.mentions || []).map((mn) => blindMap.toBlind.get(mn) || mn),
-      text: maskTextForBlind(msg.text || "", blindMap),
+    const channels = boardChannels();
+    const mask = boardTextMask(blindMap, channels);
+    const channelLabels = new Map(channels.map(({ channel, label }) => [channel, label]));
+    const name = (handle) => displayMemberName(handle, state, blindMap);
+    const members = Object.fromEntries(Object.entries(state.members || {}).flatMap(([id, member]) => {
+      const alias = name(id);
+      if (alias === "Candidate") return [];
+      return [[alias, {
+        name: alias,
+        provider: "neutral",
+        role: id === "coordinator" ? "coordinator" : "contestant",
+        status: member.status,
+        killed: member.killed,
+        channels: (member.channels || []).map((channel) => channelLabels.get(channel)).filter(Boolean),
+      }]];
     }));
-    const rawGraph = snap.graph || { nodes: [], edges: [] };
-    const graph = {
-      nodes: (rawGraph.nodes || []).map((n) => {
-        const isCoord = n.id === "coordinator" || n.provider === "human";
-        const mapped = isCoord ? n.id : (blindMap.toBlind.get(n.id) || n.id);
-        return {
-          ...n,
-          id: mapped,
-          name: mapped,
-          provider: isCoord ? n.provider : "mock",
-          model: isCoord ? n.model : "masked",
-          effort: isCoord ? n.effort : "",
-          role: isCoord ? n.role : "contestant",
-          worktree: isCoord ? n.worktree : null,
-          branch: isCoord ? n.branch : null,
-          failover: isCoord ? n.failover : null,
-        };
-      }),
-      edges: (rawGraph.edges || []).map((e) => ({
-        ...e,
-        from: blindMap.toBlind.get(e.from) || e.from,
-        to: blindMap.toBlind.get(e.to) || e.to,
-      })),
-    };
+    const messages = (snap.messages || []).map((msg) => ({
+      seq: msg.seq,
+      agent: name(msg.agent),
+      text: boardMessagePreview(msg.text, mask),
+      channel: channelLabels.get(msg.channel) || "main",
+      mentions: (msg.mentions || []).map(name),
+      channel_mentions: (msg.channel_mentions || []).map((channel) => channelLabels.get(channel)).filter(Boolean),
+      all: msg.all,
+    }));
+    const edges = (snap.graph?.edges || []).map(({ from, to, direct, viaAll, count }) => ({
+      from: name(from), to: name(to), direct, viaAll, count,
+    }));
     return {
-      state: { ...state, members },
+      blind: true,
+      state: { id: state.id, title: maskTextForBlind(state.title, blindMap), members },
       messages,
-      graph,
+      graph: { edges },
     };
   }
 
   function updateGraphView() {
     if (!app.snapshot?.state) return;
-    if (app.activeTab !== "graph") {
-      app.graphDirty = true;
-      return;
-    }
-    ensureGraphMounted();
+    if (app.activeTab === "graph") ensureGraphMounted();
     if (!app.graphMounted) return;
     app.graphDirty = false;
     try {
       const payload = isBlindModeActive(app.snapshot.state)
         ? buildBlindedGraphSnapshot(app.snapshot)
         : {
+            advanced: advancedDetails(),
             state: app.snapshot.state,
             messages: [...(app.snapshot.messages || [])],
             graph: app.snapshot.graph || { nodes: [], edges: [] },
@@ -3387,9 +2625,10 @@
   function renderTelemetry() {
     if (!dom.telemetryTbody || !dom.telemetryTfoot) return;
     const snap = app.snapshot;
-    if (!snap?.state) {
+    if (!snap?.state || isBlindModeActive(snap.state)) {
       dom.telemetryTbody.innerHTML = "";
       dom.telemetryTfoot.innerHTML = "";
+      dom.telemetryUpdatedLabel.textContent = "";
       return;
     }
 
@@ -3468,6 +2707,11 @@
 
   function renderRawCodeView() {
     if (!dom.rawCodeView) return;
+    if (isBlindModeActive()) {
+      dom.rawCodeView.textContent = "";
+      dom.rawMetaInfo.textContent = "";
+      return;
+    }
     if (!app.activeSwarmId) {
       dom.rawCodeView.textContent = "Select a swarm to inspect raw files.";
       if (dom.rawMetaInfo) dom.rawMetaInfo.textContent = "";
@@ -3491,7 +2735,7 @@
   }
 
   async function fetchRawData(force = false) {
-    if (!app.activeSwarmId) return;
+    if (!app.activeSwarmId || isBlindModeActive()) return;
     if (
       !force &&
       app.rawData &&
@@ -3502,20 +2746,50 @@
       return;
     }
     const targetId = app.activeSwarmId;
+    const request = { targetId };
+    app.rawRequest = request;
     app.rawLoading = true;
     renderRawCodeView();
     try {
       const data = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}/raw`);
-      if (app.activeSwarmId === targetId) {
+      if (app.rawRequest === request && app.activeSwarmId === targetId && !isBlindModeActive()) {
         app.rawData = data;
         app.rawSwarmId = targetId;
         app.rawStale = false;
       }
     } catch (err) {
-      showToast(`Failed to fetch raw files: ${err.message}`, "error");
+      if (app.rawRequest === request && !isBlindModeActive()) showToast(`Failed to fetch raw files: ${err.message}`, "error");
     } finally {
-      app.rawLoading = false;
-      renderRawCodeView();
+      if (app.rawRequest === request) {
+        app.rawRequest = null;
+        app.rawLoading = false;
+        renderRawCodeView();
+      }
+    }
+  }
+
+  async function exportDebug(download) {
+    const swarmId = app.activeSwarmId;
+    if (!swarmId || isBlindModeActive()) return;
+    try {
+      const data = download
+        ? await apiFetch(`./api/swarms/${encodeURIComponent(swarmId)}/raw`)
+        : { state: app.snapshot.state, providerTotals: app.snapshot.providerTotals, events: app.snapshot.events };
+      if (app.activeSwarmId !== swarmId || isBlindModeActive()) return;
+      const text = JSON.stringify(data, null, 2);
+      if (download) {
+        const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${swarmId}-logs.json`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else {
+        await navigator.clipboard.writeText(text);
+        showToast("Debug info copied.", "ok");
+      }
+    } catch {
+      if (app.activeSwarmId === swarmId && !isBlindModeActive()) showToast("Could not export debug info.", "error");
     }
   }
 
@@ -3524,24 +2798,14 @@
   // --------------------------------------------------------------------------
   function switchTab(nextTab, focusTabBtn = false) {
     if (!TABS.includes(nextTab)) return;
+    if (nextTab !== "raw") app.inspectOnce = false;
+    else if (!advancedDetails()) app.inspectOnce = true;
     app.activeTab = nextTab;
-
-    for (const btn of dom.tabButtons) {
-      const isSelected = btn.dataset.tab === nextTab;
-      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
-      btn.tabIndex = isSelected ? 0 : -1;
-      if (isSelected) {
-        if (focusTabBtn) btn.focus();
-        btn.scrollIntoView?.({ inline: "nearest", block: "nearest", behavior: "smooth" });
-      }
-    }
-
+    renderChrome();
+    const selected = dom.tabButtons.find((btn) => btn.dataset.tab === nextTab);
+    if (focusTabBtn) selected?.focus();
+    selected?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: scrollBehavior() });
     const hasSwarm = Boolean(app.snapshot?.state);
-    for (const tab of TABS) {
-      const panel = dom.panels[tab];
-      if (!panel) continue;
-      panel.hidden = !hasSwarm || tab !== nextTab;
-    }
 
     if (nextTab === "board" && app.followLatest) {
       requestAnimationFrame(() => scrollBoardToBottom(false));
@@ -3561,7 +2825,6 @@
     renderSwarmSelect();
     renderChrome();
     renderProviderAlertBanner();
-    renderUsageStrip();
     renderTabBadges();
     renderOverview();
     renderBoard(false);
@@ -3589,7 +2852,6 @@
       };
       renderEmptyProviders();
       populateAddMemberRoutes();
-      renderUsageStrip();
     } catch (err) {
       showToast(`Failed to load metadata: ${err.message}`, "error");
     }
@@ -3608,30 +2870,32 @@
   }
 
   async function selectSwarm(swarmId) {
+    rememberDraft();
     closeStream();
+    const selection = { swarmId };
+    app.selection = selection;
     app.activeSwarmId = swarmId || null;
     app.snapshot = null;
+    app.sendChannel = app.sendChannelBySwarm.get(swarmId) || "main";
+    app.followLatest = true;
+    app.boardRenderKey = "";
+    app.inspectOnce = false;
+    app.rawRequest = null;
+    app.rawLoading = false;
     app.rawData = null;
     app.rawSwarmId = null;
     app.rawStale = false;
     app.unseenCount = 0;
     app.expandedSeqs.clear();
-    app.expandedLogs.clear();
-    app.boardMemberFilters.clear();
-    app.boardChannel = "";
-    app.boardSearch = "";
-    if (dom.boardSearch) dom.boardSearch.value = "";
-    app.lastChipSig = "";
-    app.lastFilterSig = "";
+    clearBoardFilters();
+    app.pendingRemoval = null;
     app.pendingReveal = false;
     app.bakeoffReport = null;
     app.bakeoffReportSwarmId = null;
     app.bakeoffReportAnonymized = null;
     app.bakeoffExpandedDiffs.clear();
-    if (app.pendingApplyTimer) {
-      clearTimeout(app.pendingApplyTimer);
-      app.pendingApplyTimer = null;
-    }
+    app.bakeoffRequest = null;
+    app.bakeoffLoading = false;
     app.pendingApplyKey = null;
     app.gcLastResult = null;
     renderGcResults();
@@ -3644,6 +2908,10 @@
     }
 
     renderSwarmSelect();
+    renderChrome();
+    // A newly selected swarm has no visible composer until its snapshot arrives.
+    dom.boardComposerInput.value = "";
+    dom.mentionSuggestions.hidden = true;
 
     if (!swarmId) {
       renderAll();
@@ -3652,13 +2920,16 @@
 
     try {
       const snap = await apiFetch(`./api/swarms/${encodeURIComponent(swarmId)}`);
-      if (app.activeSwarmId !== swarmId) return;
+      if (app.selection !== selection) return;
+      app.activeTab = snap.state?.bakeoff ? "overview" : "board";
       applyFullSnapshot(snap);
+      showDraft();
       connectStream(swarmId);
       if (app.activeTab === "raw") {
         void fetchRawData(true);
       }
     } catch (err) {
+      if (app.selection !== selection) return;
       showToast(`Failed to load swarm: ${err.message}`, "error");
       renderAll();
     }
@@ -3674,7 +2945,6 @@
         showToast("Demo Maker ↔ Breaker swarm launched!", "ok");
         await refreshSwarmList();
         await selectSwarm(swarm.id);
-        switchTab("overview");
       }
     } catch (err) {
       showToast(`Failed to launch demo: ${err.message}`, "error");
@@ -3683,44 +2953,58 @@
     }
   }
 
-  async function sendBoardMessage(textarea, channel = "main", sendBtn = null) {
-    if (!app.activeSwarmId || !textarea) return;
-    const text = textarea.value.trim();
-    if (!text) return;
-    if (sendBtn) sendBtn.disabled = true;
+  async function sendBoardMessage() {
+    const swarmId = app.activeSwarmId;
+    if (!swarmId || !app.snapshot) return;
+    const channel = app.sendChannel;
+    const key = draftKey(swarmId, channel);
+    rememberDraft();
+    const draft = app.drafts.get(key);
+    const text = draft?.trim();
+    if (!text || app.sendingDrafts.has(key)) return;
+    app.sendingDrafts.add(key);
+    dom.boardComposerSend.disabled = true;
     try {
       await apiFetch(
-        `./api/swarms/${encodeURIComponent(app.activeSwarmId)}/messages`,
+        `./api/swarms/${encodeURIComponent(swarmId)}/messages`,
         {
           method: "POST",
           body: { agent: "coordinator", text, channel: channel || "main" },
         },
       );
-      textarea.value = "";
-      textarea.focus();
-      if (app.activeTab === "board") {
-        setFollowLatest(true);
+      if (app.drafts.get(key) === draft) {
+        app.drafts.delete(key);
+        if (draftKey() === key) dom.boardComposerInput.value = "";
+      }
+      if (draftKey() === key && app.activeTab === "board") {
+        app.followLatest = true;
+        scrollBoardToBottom(true);
+        dom.boardComposerInput.focus();
       }
     } catch (err) {
-      showToast(`Failed to post message: ${err.message}`, "error");
+      if (app.activeSwarmId === swarmId) showToast(`Failed to post message: ${isBlindModeActive() ? "Try again." : err.message}`, "error");
     } finally {
-      if (sendBtn) sendBtn.disabled = false;
+      app.sendingDrafts.delete(key);
+      if (draftKey() === key) dom.boardComposerSend.disabled = false;
     }
   }
 
   async function runControlAction(action, extra = {}) {
-    if (!app.activeSwarmId) return;
+    const { activeSwarmId: targetId, selection } = app;
+    const stillSelected = () => app.selection === selection && app.activeSwarmId === targetId &&
+      app.snapshot?.state?.id === targetId;
+    if (!targetId || !stillSelected()) return;
     try {
       const res = await apiFetch(
-        `./api/swarms/${encodeURIComponent(app.activeSwarmId)}/control`,
+        `./api/swarms/${encodeURIComponent(targetId)}/control`,
         { method: "POST", body: { action, ...extra } },
       );
-      if (res?.state && app.snapshot) {
+      if (!stillSelected() || (res?.state && res.state.id !== targetId)) return;
+      if (res?.state) {
         app.snapshot.state = res.state;
         syncSwarmSummaryFromState(res.state, app.snapshot.head);
         renderChrome();
         renderProviderAlertBanner();
-        renderUsageStrip();
         renderOverview();
         renderMembers();
       }
@@ -3731,7 +3015,7 @@
       if (action === "ack_alert") showToast("Alert dismissed.", "info");
       if (action === "complete") showToast("Swarm marked completed.", "ok");
     } catch (err) {
-      showToast(`Control action failed: ${err.message}`, "error");
+      if (stillSelected()) showToast(`Control action failed: ${isBlindModeActive() ? "Try again." : err.message}`, "error");
     }
   }
 
@@ -3739,22 +3023,23 @@
   // Inline Title Rename
   // --------------------------------------------------------------------------
   function beginTitleEdit() {
-    if (!app.snapshot?.state || !dom.swarmTitleBtn || !dom.swarmTitleInput) return;
+    if (!app.snapshot?.state || isBlindModeActive()) return;
     dom.swarmTitleBtn.hidden = true;
-    dom.swarmTitleInput.hidden = false;
+    $("swarm-rename-form").hidden = false;
     dom.swarmTitleInput.value = app.snapshot.state.title || "";
     dom.swarmTitleInput.focus();
     dom.swarmTitleInput.select();
   }
 
   async function commitTitleEdit(save) {
-    if (!dom.swarmTitleBtn || !dom.swarmTitleInput || dom.swarmTitleInput.hidden) return;
+    const form = $("swarm-rename-form");
+    if (form.hidden) return;
     const nextTitle = dom.swarmTitleInput.value.trim();
     const prevTitle = app.snapshot?.state?.title || "";
-    dom.swarmTitleInput.hidden = true;
+    form.hidden = true;
+    dom.swarmTitleInput.value = "";
     dom.swarmTitleBtn.hidden = false;
-    if (save && nextTitle && nextTitle !== prevTitle) {
-      dom.swarmTitleText.textContent = nextTitle;
+    if (save && !isBlindModeActive() && nextTitle && nextTitle !== prevTitle) {
       await runControlAction("title", { title: nextTitle });
     }
   }
@@ -3764,7 +3049,7 @@
   // --------------------------------------------------------------------------
   function getFirstBakeoffEligibleRoute() {
     const eligible = (app.meta.catalog || []).find((item) =>
-      isBakeoffEligibleProvider(item.provider),
+      isBakeoffEligibleProvider(item.provider) && app.meta.providers[item.provider]?.available !== false,
     );
     return eligible || {
       provider: "codex",
@@ -3806,102 +3091,128 @@
     }
   }
 
-  function setLaunchMode(mode) {
-    const next = ["standard", "sealed", "bakeoff"].includes(mode) ? mode : "standard";
-    app.launchMode = next;
-    const isBakeoff = next === "bakeoff";
-    const isSealed = next === "sealed";
+  const launchFields = [
+    dom.newSwarmTitle, dom.newSwarmGoal, dom.newSwarmCwd, dom.newSwarmRounds,
+    dom.newSwarmConcurrent, dom.newSwarmBudget, dom.newSwarmFailover, dom.newSwarmCheckCmd,
+    dom.newSwarmAdvCmd, dom.newSwarmFrozenPaths, dom.newSwarmEvidenceTimeout, dom.newSwarmInitialBrief,
+    dom.newSwarmUseMock, dom.newSwarmAutostart, dom.newSwarmCompactPacket,
+  ];
 
-    if (dom.launchModeTabs) {
-      for (const btn of dom.launchModeTabs.querySelectorAll("[data-launch-mode]")) {
-        btn.setAttribute(
-          "aria-selected",
-          btn.dataset.launchMode === next ? "true" : "false",
-        );
-      }
+  function launchSummary() {
+    const cwd = dom.newSwarmCwd.value.trim();
+    const budget = Number(dom.newSwarmBudget.value);
+    const settings = [
+      cwd || "Server workspace",
+      `${Number(dom.newSwarmRounds.value) || 12} rounds`,
+      `${Number(dom.newSwarmConcurrent.value) || 3} at once`,
+      budget >= 1000 ? `Pause when usage reaches ${formatTokens(budget)} tokens` : "No usage cap",
+      dom.newSwarmFailover.value === "pause" ? "Pause on provider error" : "Auto-reroute on provider error",
+      ...(dom.newSwarmUseMock.checked ? ["Mock routes"] : []),
+      ...(!dom.newSwarmAutostart.checked ? ["Manual kickoff"] : []),
+    ];
+    const text = settings.join(" · ");
+    dom.launchSettingsSummary.textContent = text;
+    dom.launchSettingsSummary.title = text;
+    dom.launchRouteSummary.textContent = app.launchSubstitutions.length ? `Route changes: ${app.launchSubstitutions.join(" · ")}` : "";
+    dom.launchRouteSummary.hidden = app.launchSubstitutions.length === 0;
+    $("frozen-paths-warning").hidden = app.launchMode !== "bakeoff" ||
+      parseFrozenPathsInput(dom.newSwarmFrozenPaths.value).length > 0;
+  }
+
+  function fitLineupToLaunchMode() {
+    const isBakeoff = app.launchMode === "bakeoff";
+    for (const entry of app.modalLineup) {
+      const before = [entry.provider, entry.model].join("/");
+      enforceLineupEntryGuardrails(entry, { isBakeoff });
+      const after = [entry.provider, entry.model].join("/");
+      if (before !== after) app.launchSubstitutions.push(`${entry.name} uses ${after} in place of ${before}`);
     }
-    if (dom.modalBakeoffSection) dom.modalBakeoffSection.hidden = !isBakeoff;
-    if (dom.modalPatternSection) dom.modalPatternSection.hidden = isBakeoff;
-    if (dom.newSwarmFailover) {
+  }
+
+  function captureLaunchDraft() {
+    return {
+      fields: launchFields.map((field) => field.type === "checkbox" ? field.checked : field.value),
+      lineup: structuredClone(app.modalLineup),
+      pattern: app.selectedPatternId,
+      substitutions: [...app.launchSubstitutions],
+    };
+  }
+
+  function setLaunchMode(mode, initial = false) {
+    const next = ["standard", "sealed", "bakeoff"].includes(mode) ? mode : "standard";
+    if (!initial && next === app.launchMode) return;
+    const priorMode = app.launchMode;
+    const priorDraft = captureLaunchDraft();
+    if (!initial) app.launchDrafts.set(priorMode, priorDraft);
+    app.launchMode = next;
+
+    const saved = app.launchDrafts.get(next);
+    const draft = saved || priorDraft;
+    launchFields.forEach((field, index) => {
+      if (field.type === "checkbox") field.checked = draft.fields[index];
+      else field.value = draft.fields[index];
+    });
+    app.selectedPatternId = draft.pattern;
+    app.modalLineup = structuredClone(draft.lineup);
+    app.launchSubstitutions = saved ? [...saved.substitutions] : [];
+    const isBakeoff = next === "bakeoff";
+    if (!saved) {
       dom.newSwarmFailover.value = isBakeoff ? "pause" : "auto";
+      if (priorMode === "bakeoff" && !isBakeoff && !initial) selectModalPreset(draft.pattern);
     }
-    if (dom.launchModeBanner) {
-      if (isBakeoff) {
-        dom.launchModeBanner.hidden = false;
-        dom.launchModeBanner.textContent =
-          "Worktree Bake-Off: contestants work independently in fresh detached Git worktrees from clean HEAD, are evaluated via clean-room replay against frozen tests, and default failover_policy to pause for fairness.";
-      } else if (isSealed) {
-        dom.launchModeBanner.hidden = false;
-        dom.launchModeBanner.textContent =
-          "Sealed Mode: workers receive the kickoff brief independently without seeing sibling posts until you explicitly Reveal the swarm.";
-      } else {
-        dom.launchModeBanner.hidden = true;
-        dom.launchModeBanner.textContent = "";
-      }
+
+    for (const button of dom.launchModeTabs.querySelectorAll("[data-launch-mode]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.launchMode === next));
     }
-    if (dom.modalLaunchBtn) {
-      dom.modalLaunchBtn.textContent = isBakeoff
-        ? "Launch Bake-Off"
-        : isSealed
-          ? "Launch Sealed Swarm"
-          : "Launch Swarm";
-    }
-    if (isBakeoff && app.modalLineup.length > 0) {
-      let replacedCount = 0;
-      for (const entry of app.modalLineup) {
-        if (!isBakeoffEligibleProvider(entry.provider)) replacedCount++;
-        enforceLineupEntryGuardrails(entry, { isBakeoff: true });
-      }
-      if (replacedCount > 0) {
-        showToast(
-          `Replaced ${replacedCount} chat-only route${replacedCount === 1 ? "" : "s"} with a Bake-Off eligible CLI.`,
-          "info",
-        );
-      }
-    }
+    dom.modalBakeoffSection.hidden = !isBakeoff;
+    $("bakeoff-advanced-fields").hidden = !isBakeoff;
+    dom.modalPatternSection.hidden = isBakeoff;
+    dom.launchModeBanner.hidden = next === "standard";
+    dom.launchModeBanner.textContent = isBakeoff
+      ? "Contestants work in isolated Git worktrees from the same clean commit."
+      : next === "sealed" ? "Workers see their own posts until you reveal peer posts." : "";
+    dom.recommendRationale.hidden = true;
+    fitLineupToLaunchMode();
+    renderModalPresets();
     renderModalLineup();
   }
 
   function openNewSwarmModal() {
-    if (!dom.modal) return;
+    if (app.modalOpen || app.providersDrawerOpen) return;
     app.lastFocusBeforeModal = document.activeElement;
     app.modalOpen = true;
     dom.modal.hidden = false;
-
-    if (dom.recommendRationale) {
-      dom.recommendRationale.hidden = true;
-      dom.recommendRationale.textContent = "";
+    $("app").inert = true;
+    if (!app.modalLineup.length && !app.launchDrafts.size) {
+      if (!dom.newSwarmCwd.value && !isBlindModeActive()) dom.newSwarmCwd.value = app.snapshot?.state?.cwd || "";
+      const pattern = app.meta.patterns.find(({ id }) => id === "maker_breaker")?.id ?? app.meta.patterns[0]?.id ?? "custom";
+      app.launchMode = "standard";
+      selectModalPreset(pattern);
+      setLaunchMode("standard", true);
+    } else {
+      launchSummary();
     }
-    if (dom.newSwarmCwd && !dom.newSwarmCwd.value && app.snapshot?.state?.cwd) {
-      dom.newSwarmCwd.value = app.snapshot.state.cwd;
-    }
-    if (dom.newSwarmCompactPacket) {
-      dom.newSwarmCompactPacket.checked = true;
-    }
-    if (dom.newSwarmBudget) dom.newSwarmBudget.value = "";
-    if (dom.newSwarmCheckCmd) dom.newSwarmCheckCmd.value = "";
-    if (dom.newSwarmAdvCmd) dom.newSwarmAdvCmd.value = "";
-    if (dom.newSwarmFrozenPaths) dom.newSwarmFrozenPaths.value = "";
-    if (dom.newSwarmEvidenceTimeout) dom.newSwarmEvidenceTimeout.value = "";
-    if (dom.newSwarmInitialBrief) dom.newSwarmInitialBrief.value = "";
-
-    const defaultPattern =
-      (app.meta.patterns || []).find((p) => p.id === "maker_breaker")?.id ||
-      app.meta.patterns?.[0]?.id ||
-      "custom";
-    selectModalPreset(defaultPattern);
-    setLaunchMode("standard");
-    renderModalPresets();
-
-    requestAnimationFrame(() => dom.newSwarmTitle?.focus());
+    dom.newSwarmTitle.focus();
   }
 
   function closeNewSwarmModal() {
-    if (!dom.modal) return;
+    if (!app.modalOpen) return;
     app.modalOpen = false;
     dom.modal.hidden = true;
-    if (app.lastFocusBeforeModal && typeof app.lastFocusBeforeModal.focus === "function") {
-      app.lastFocusBeforeModal.focus();
+    $("app").inert = false;
+    app.lastFocusBeforeModal?.focus();
+  }
+
+  function keepFocusInDialog(event, dialog) {
+    if (event.key !== "Tab") return;
+    const controls = Array.from(dialog.querySelectorAll("button, summary, input, textarea, select, a[href], [tabindex]"))
+      .filter((element) => !element.disabled && element.tabIndex >= 0 && element.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (!first) return;
+    if (!controls.includes(document.activeElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
     }
   }
 
@@ -3924,6 +3235,7 @@
 
   function selectModalPreset(patternId) {
     app.selectedPatternId = patternId;
+    app.launchSubstitutions = [];
     const preset = (app.meta.patterns || []).find(
       (p) => p.id === patternId || p.key === patternId,
     );
@@ -3954,10 +3266,8 @@
 
   function renderModalLineup() {
     if (!dom.lineupList) return;
+    launchSummary();
     const isBakeoff = app.launchMode === "bakeoff";
-    if (dom.lineupCountBadge) {
-      dom.lineupCountBadge.textContent = `(${app.modalLineup.length})`;
-    }
     if (dom.lineupGuardrailNote) {
       dom.lineupGuardrailNote.hidden = !isBakeoff;
       dom.lineupGuardrailNote.textContent = isBakeoff
@@ -3970,7 +3280,7 @@
       return;
     }
 
-    dom.lineupList.innerHTML = app.modalLineup
+    setHtml(dom.lineupList, app.modalLineup
       .map((m, idx) => {
         enforceLineupEntryGuardrails(m, { isBakeoff });
         const chatOnly = isChatOnlyProvider(m.provider);
@@ -3988,21 +3298,25 @@
 
         return `<div class="lineup-row" data-lineup-idx="${idx}">
           <div class="lineup-row-top">
-            <input type="text" class="text-input" data-field="name" value="${escapeHtml(m.name)}" placeholder="handle" aria-label="Member name" required />
-            <select class="select-input" data-field="route" aria-label="Provider and model">
+            <input type="text" class="text-input" name="worker-name" data-field="name" value="${escapeHtml(m.name)}" placeholder="handle" aria-label="Member name" required />
+            <select class="select-input" name="worker-route" data-field="route" aria-label="Provider and model">
               ${buildCatalogOptionsHtml(m.provider, m.model, m.effort, { bakeoffOnly: isBakeoff })}
-            </select>
-            <input type="text" class="text-input" data-field="role" value="${escapeHtml(m.role)}" placeholder="role" aria-label="Member role" />
-            <select class="select-input" data-field="mode" aria-label="Access mode"${modeDisabled ? " disabled" : ""}>
-              <option value="write"${m.mode === "write" ? " selected" : ""}>write</option>
-              <option value="read"${m.mode === "read" ? " selected" : ""}>read</option>
-            </select>
-            <select class="select-input" data-field="isolation" aria-label="Workspace isolation"${isoDisabled ? " disabled" : ""}>
-              <option value="inherit"${m.isolation === "inherit" ? " selected" : ""}>inherit</option>
-              <option value="worktree"${m.isolation === "worktree" ? " selected" : ""}>worktree</option>
             </select>
             <button type="button" class="btn btn-icon" data-remove-lineup="${idx}" aria-label="Remove member ${escapeHtml(m.name)}" title="Remove member">×</button>
           </div>
+          <details class="lineup-settings" data-preserve-key="lineup-${idx}">
+            <summary>Worker settings</summary>
+            <div class="modal-meta-grid">
+            <input type="text" class="text-input" name="worker-role" data-field="role" value="${escapeHtml(m.role)}" placeholder="role" aria-label="Member role" />
+            <select class="select-input" name="worker-mode" data-field="mode" aria-label="Access mode"${modeDisabled ? " disabled" : ""}>
+              <option value="write"${m.mode === "write" ? " selected" : ""}>write</option>
+              <option value="read"${m.mode === "read" ? " selected" : ""}>read</option>
+            </select>
+            <select class="select-input" name="worker-isolation" data-field="isolation" aria-label="Workspace isolation"${isoDisabled ? " disabled" : ""}>
+              <option value="inherit"${m.isolation === "inherit" ? " selected" : ""}>inherit</option>
+              <option value="worktree"${m.isolation === "worktree" ? " selected" : ""}>worktree</option>
+            </select>
+            </div>
           <div class="lineup-row-sub">
             <div class="lineup-caps-row">
               ${renderCapabilityBadgesHtml(m.provider)}
@@ -4017,13 +3331,15 @@
               contextAttr: `data-lineup-mcp-idx="${idx}"`,
             })}
           </div>
-          <input type="text" class="text-input lineup-brief-input" data-field="brief" value="${escapeHtml(m.brief)}" placeholder="Brief / role instructions..." aria-label="Member brief" />
+          <input type="text" class="text-input lineup-brief-input" name="worker-brief" data-field="brief" value="${escapeHtml(m.brief)}" placeholder="Brief / role instructions..." aria-label="Member brief" />
+          </details>
         </div>`;
       })
-      .join("");
+      .join(""));
   }
 
   async function handleAutoRecommend() {
+    const mode = app.launchMode;
     const task = (dom.newSwarmGoal?.value || dom.newSwarmTitle?.value || "").trim();
     if (!task) {
       showToast("Enter a title or goal first so we can recommend a pattern.", "warn");
@@ -4036,7 +3352,7 @@
         method: "POST",
         body: { task, useMock: Boolean(dom.newSwarmUseMock?.checked) },
       });
-      if (rec?.pattern) {
+      if (rec?.pattern && app.modalOpen && app.launchMode === mode) {
         app.selectedPatternId = rec.pattern;
         if (dom.newSwarmRounds && rec.max_rounds) {
           dom.newSwarmRounds.value = String(rec.max_rounds);
@@ -4078,6 +3394,7 @@
 
   async function handleLaunchSwarm(ev) {
     ev.preventDefault();
+    if (dom.modalLaunchBtn.disabled) return;
     const isBakeoff = app.launchMode === "bakeoff";
     const isSealed = app.launchMode === "sealed";
     const title = dom.newSwarmTitle?.value.trim() || "";
@@ -4183,8 +3500,10 @@
       const res = await apiFetch(endpoint, { method: "POST", body: payload });
       const swarm = res?.swarm;
       closeNewSwarmModal();
-      dom.newSwarmTitle.value = "";
-      dom.newSwarmGoal.value = "";
+      dom.newSwarmForm.reset();
+      app.modalLineup = [];
+      app.launchDrafts.clear();
+      app.launchSubstitutions = [];
       showToast(
         `Launched ${isBakeoff ? "Bake-Off " : isSealed ? "Sealed " : ""}"${swarm?.title || title}"`,
         "ok",
@@ -4192,7 +3511,6 @@
       await refreshSwarmList();
       if (swarm?.id) {
         await selectSwarm(swarm.id);
-        switchTab("overview");
       }
     } catch (err) {
       showToast(`Failed to launch ${isBakeoff ? "Bake-Off" : "swarm"}: ${err.message}`, "error");
@@ -4216,25 +3534,59 @@
       }
     });
 
-    // Inline editable title
-    dom.swarmTitleBtn?.addEventListener("click", beginTitleEdit);
-    dom.swarmTitleInput?.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        void commitTitleEdit(true);
-      } else if (ev.key === "Escape") {
-        ev.preventDefault();
-        void commitTitleEdit(false);
+    dom.swarmSwitcher.addEventListener("toggle", () => {
+      if (dom.swarmSwitcher.open) {
+        dom.chromeMore.open = false;
+        renderSwarmPicker();
+        dom.swarmSearch.focus();
+      } else void commitTitleEdit(false);
+    });
+    dom.chromeMore.addEventListener("toggle", () => {
+      if (dom.chromeMore.open) dom.swarmSwitcher.open = false;
+    });
+    dom.swarmSearch.addEventListener("input", renderSwarmPicker);
+    dom.swarmStatusFilter.addEventListener("change", renderSwarmPicker);
+    dom.swarmPickerList.addEventListener("click", (ev) => {
+      const choice = ev.target.closest("[data-swarm-id]");
+      if (!choice) return;
+      dom.swarmSwitcher.open = false;
+      $("swarm-switcher-trigger").focus();
+      if (choice.dataset.swarmId !== app.activeSwarmId) void selectSwarm(choice.dataset.swarmId);
+    });
+    document.addEventListener("click", (ev) => {
+      for (const disclosure of [dom.swarmSwitcher, dom.chromeMore]) {
+        if (disclosure.open && !disclosure.contains(ev.target)) disclosure.open = false;
       }
     });
-    dom.swarmTitleInput?.addEventListener("blur", () => {
+
+    dom.swarmTitleBtn?.addEventListener("click", beginTitleEdit);
+    $("swarm-rename-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
       void commitTitleEdit(true);
+      dom.swarmTitleBtn.focus();
+    });
+    $("swarm-rename-cancel").addEventListener("click", () => {
+      void commitTitleEdit(false);
+      dom.swarmTitleBtn.focus();
     });
 
     // Topbar actions
-    dom.btnPauseResume?.addEventListener("click", () => {
-      const act = dom.btnPauseResume.dataset.action || "pause";
-      void runControlAction(act);
+    for (const button of [dom.btnPauseResume, dom.btnMobilePause]) {
+      button.addEventListener("click", () => void runControlAction(button.dataset.action));
+    }
+    for (const button of [dom.btnDensity, dom.btnDensityMenu]) {
+      button.addEventListener("click", () => setAdvancedMode(!app.advanced));
+    }
+    $("btn-inspector").addEventListener("click", () => {
+      if (isBlindModeActive()) return;
+      switchTab("raw", true);
+    });
+    $("btn-copy-debug").addEventListener("click", () => void exportDebug(false));
+    $("btn-download-logs").addEventListener("click", () => void exportDebug(true));
+    dom.chromeMore.addEventListener("click", (ev) => {
+      if (!ev.target.closest("button")) return;
+      dom.chromeMore.open = false;
+      if (!app.providersDrawerOpen && document.activeElement?.closest("#chrome-more")) $("chrome-more-trigger").focus();
     });
     dom.btnRunDemo?.addEventListener("click", () => void runDemoSwarm());
     dom.emptyBtnDemo?.addEventListener("click", () => void runDemoSwarm());
@@ -4247,17 +3599,18 @@
       if (btn?.dataset.tab) switchTab(btn.dataset.tab, false);
     });
     dom.tablist?.addEventListener("keydown", (ev) => {
-      const idx = TABS.indexOf(app.activeTab);
+      const visibleTabs = dom.tabButtons.filter((btn) => !btn.hidden).map((btn) => btn.dataset.tab);
+      const idx = visibleTabs.indexOf(app.activeTab);
       if (idx === -1) return;
       let nextIdx = -1;
-      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % TABS.length;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % visibleTabs.length;
       else if (ev.key === "ArrowLeft")
-        nextIdx = (idx - 1 + TABS.length) % TABS.length;
+        nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
       else if (ev.key === "Home") nextIdx = 0;
-      else if (ev.key === "End") nextIdx = TABS.length - 1;
+      else if (ev.key === "End") nextIdx = visibleTabs.length - 1;
       if (nextIdx >= 0) {
         ev.preventDefault();
-        switchTab(TABS[nextIdx], true);
+        switchTab(visibleTabs[nextIdx], true);
       }
     });
 
@@ -4337,6 +3690,11 @@
 
     // Global delegated clicks inside main content (nav tabs, #seq jumps, control, reveal, blind, bakeoff, GC)
     $("main-content")?.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-reply-in-board]")) {
+        switchTab("board");
+        dom.boardComposerInput.focus();
+        return;
+      }
       const navBtn = ev.target.closest("[data-nav-tab]");
       if (navBtn) {
         switchTab(navBtn.dataset.navTab);
@@ -4402,35 +3760,24 @@
         void handleApplyBakeoffCandidate(applyBtn.dataset.applyCandidate);
         return;
       }
+      const confirmApply = ev.target.closest("[data-confirm-apply]");
+      if (confirmApply) {
+        void handleApplyBakeoffCandidate(confirmApply.dataset.confirmApply, true);
+        return;
+      }
+      if (ev.target.closest("[data-cancel-apply]")) {
+        const key = app.pendingApplyKey?.candidate;
+        app.pendingApplyKey = null;
+        renderBakeoffPanel();
+        if (key) dom.overviewBakeoff.querySelector(`[data-apply-candidate="${CSS.escape(key)}"]`)?.focus();
+        return;
+      }
       if (ev.target.closest("[data-open-gc]")) {
         switchTab("members");
         app.gcDrawerOpen = true;
         if (dom.gcDrawer) dom.gcDrawer.hidden = false;
         dom.btnToggleGc?.setAttribute("aria-expanded", "true");
-        dom.gcDrawer?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-      }
-    });
-
-    // Overview quick composer
-    dom.overviewMentionChips?.addEventListener("click", (ev) => {
-      const chip = ev.target.closest("[data-insert-mention]");
-      if (chip) insertMentionInto(dom.overviewComposerInput, chip.dataset.insertMention);
-    });
-    dom.overviewComposerSend?.addEventListener("click", () => {
-      void sendBoardMessage(
-        dom.overviewComposerInput,
-        "main",
-        dom.overviewComposerSend,
-      );
-    });
-    dom.overviewComposerInput?.addEventListener("keydown", (ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
-        ev.preventDefault();
-        void sendBoardMessage(
-          dom.overviewComposerInput,
-          "main",
-          dom.overviewComposerSend,
-        );
+        dom.gcDrawer?.scrollIntoView?.({ behavior: scrollBehavior(), block: "nearest" });
       }
     });
 
@@ -4448,29 +3795,21 @@
       );
     });
     dom.boardChannelSelect?.addEventListener("change", () => {
-      app.boardChannel = dom.boardChannelSelect.value;
-      app.lastFilterSig = "";
-      renderBoard(false);
+      app.boardChannel = boardChannels().find(({ label }) => label === dom.boardChannelSelect.value)?.channel ?? "";
+      renderBoard();
     });
     dom.boardMemberFilters?.addEventListener("click", (ev) => {
       const chip = ev.target.closest("[data-filter-member]");
       if (!chip) return;
-      const name = chip.dataset.filterMember;
+      const display = chip.dataset.filterMember;
+      const name = isBlindModeActive() ? buildBlindIdentityMap(app.snapshot.state).toReal.get(display) ?? display : display;
       if (app.boardMemberFilters.has(name)) app.boardMemberFilters.delete(name);
       else app.boardMemberFilters.add(name);
-      app.lastFilterSig = "";
-      renderBoard(false);
+      renderBoard();
     });
     dom.boardClearFilters?.addEventListener("click", () => {
-      app.boardSearch = "";
-      app.boardChannel = "";
-      app.boardMemberFilters.clear();
-      if (dom.boardSearch) dom.boardSearch.value = "";
-      app.lastFilterSig = "";
-      renderBoard(false);
-    });
-    dom.boardFollowBtn?.addEventListener("click", () => {
-      setFollowLatest(!app.followLatest);
+      clearBoardFilters();
+      renderBoard();
     });
     dom.boardBlindBtn?.addEventListener("click", () => {
       toggleBlindMode();
@@ -4481,24 +3820,30 @@
       renderOverview();
     });
     dom.boardFeed?.addEventListener("scroll", () => {
-      const near = isFeedNearBottom();
-      if (!near && app.followLatest) {
-        app.followLatest = false;
-        dom.boardFollowBtn?.setAttribute("aria-pressed", "false");
-      } else if (near && !app.followLatest && app.unseenCount > 0) {
-        app.unseenCount = 0;
-      }
+      app.followLatest = isFeedNearBottom();
+      if (app.followLatest) app.unseenCount = 0;
       updateJumpLatestPill();
-    });
+    }, { passive: true });
     dom.btnJumpLatest?.addEventListener("click", () => {
-      setFollowLatest(true);
+      app.followLatest = true;
+      scrollBoardToBottom(true);
     });
-    dom.boardFeed?.addEventListener("click", (ev) => {
+    dom.boardFeed?.addEventListener("click", async (ev) => {
+      const copy = ev.target.closest("[data-copy-code]");
+      if (copy) {
+        try {
+          await navigator.clipboard.writeText(copy.closest(".code-frame").querySelector("code").textContent);
+          showToast("Code copied.", "ok");
+        } catch {
+          showToast("Clipboard copy blocked by browser.", "warn");
+        }
+        return;
+      }
       const citeBtn = ev.target.closest("[data-cite-seq]");
       if (citeBtn) {
         const seq = citeBtn.dataset.citeSeq;
         if (seq) {
-          insertMentionInto(dom.boardComposerInput, `#${seq}`);
+          insertComposerText(`#${seq} `);
           const item = document.getElementById(`msg-seq-${seq}`);
           if (item) {
             item.classList.remove("flash-highlight");
@@ -4513,31 +3858,56 @@
         const seq = Number(expBtn.dataset.toggleExpand);
         if (app.expandedSeqs.has(seq)) app.expandedSeqs.delete(seq);
         else app.expandedSeqs.add(seq);
-        renderBoard(false);
+        renderBoard();
+        dom.boardFeed.querySelector(`[data-toggle-expand="${seq}"]`)?.focus({ preventScroll: true });
       }
     });
 
     // Board composer
-    dom.boardMentionChips?.addEventListener("click", (ev) => {
-      const chip = ev.target.closest("[data-insert-mention]");
-      if (chip) insertMentionInto(dom.boardComposerInput, chip.dataset.insertMention);
+    dom.boardTargetChannel.addEventListener("change", () => {
+      rememberDraft();
+      app.sendChannel = boardChannels().find(({ label }) => label === dom.boardTargetChannel.value)?.channel ?? "main";
+      app.sendChannelBySwarm.set(app.activeSwarmId, app.sendChannel);
+      showDraft();
     });
-    dom.boardComposerSend?.addEventListener("click", () => {
-      void sendBoardMessage(
-        dom.boardComposerInput,
-        app.boardChannel || "main",
-        dom.boardComposerSend,
-      );
+    $("board-mention-trigger").addEventListener("click", () => {
+      if (dom.mentionSuggestions.hidden) {
+        insertComposerText("@");
+        showMentionSuggestions();
+      } else {
+        dom.mentionSuggestions.hidden = true;
+        dom.boardComposerInput.focus();
+      }
     });
-    dom.boardComposerInput?.addEventListener("keydown", (ev) => {
+    dom.mentionSuggestions.addEventListener("click", (ev) => {
+      const option = ev.target.closest("[data-mention-value]");
+      if (!option) return;
+      insertComposerText(`@${option.dataset.mentionValue} `, Number(option.dataset.mentionStart));
+      dom.mentionSuggestions.hidden = true;
+    });
+    dom.boardComposerInput.addEventListener("input", () => {
+      rememberDraft();
+      showMentionSuggestions();
+    });
+    dom.boardComposerSend.addEventListener("click", () => void sendBoardMessage());
+    dom.boardComposerInput.addEventListener("keydown", (ev) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
         ev.preventDefault();
-        void sendBoardMessage(
-          dom.boardComposerInput,
-          app.boardChannel || "main",
-          dom.boardComposerSend,
-        );
+        void sendBoardMessage();
+      } else if (ev.key === "ArrowDown" && !dom.mentionSuggestions.hidden) {
+        ev.preventDefault();
+        dom.mentionSuggestions.querySelector("button")?.focus();
       }
+    });
+    if (!window.matchMedia("(hover: none)").matches) {
+      dom.boardFeed.addEventListener("mouseover", (ev) => {
+        const button = ev.target.closest("[data-jump-seq]");
+        if (button) setCitationPreview(button);
+      });
+    }
+    dom.boardFeed.addEventListener("focusin", (ev) => {
+      const button = ev.target.closest("[data-jump-seq]");
+      if (button) setCitationPreview(button);
     });
 
     // Members tab & GC controls
@@ -4687,15 +4057,6 @@
         return;
       }
 
-      const toggleLogBtn = ev.target.closest("[data-toggle-log]");
-      if (toggleLogBtn) {
-        const name = toggleLogBtn.dataset.toggleLog;
-        if (app.expandedLogs.has(name)) app.expandedLogs.delete(name);
-        else app.expandedLogs.add(name);
-        renderMembers();
-        return;
-      }
-
       const stopBtn = ev.target.closest("[data-stop-member]");
       if (stopBtn && app.activeSwarmId) {
         const name = stopBtn.dataset.stopMember;
@@ -4715,30 +4076,33 @@
       }
 
       const killBtn = ev.target.closest("[data-kill-member]");
-      if (killBtn && app.activeSwarmId) {
-        const name = killBtn.dataset.killMember;
-        if (!app.pendingKills.has(name)) {
-          const timer = setTimeout(() => {
-            app.pendingKills.delete(name);
-            renderMembers();
-          }, 4000);
-          app.pendingKills.set(name, timer);
-          renderMembers();
-          return;
-        }
-        clearTimeout(app.pendingKills.get(name));
-        app.pendingKills.delete(name);
-        killBtn.disabled = true;
+      const cancel = ev.target.closest("[data-cancel-remove]");
+      if (killBtn || cancel) {
+        app.pendingRemoval = killBtn?.dataset.killMember ?? null;
+        renderMembers();
+        const name = CSS.escape(killBtn?.dataset.killMember || cancel.dataset.cancelRemove);
+        dom.membersGrid.querySelector(killBtn ? `[data-cancel-remove="${name}"]` : `[data-kill-member="${name}"]`)?.focus();
+        return;
+      }
+      const confirm = ev.target.closest("[data-confirm-remove]");
+      if (confirm && app.activeSwarmId && !isBlindModeActive() && app.pendingRemoval === confirm.dataset.confirmRemove) {
+        const name = confirm.dataset.confirmRemove;
+        const targetId = app.activeSwarmId;
+        confirm.disabled = true;
         try {
           await apiFetch(
-            `./api/swarms/${encodeURIComponent(app.activeSwarmId)}/members/${encodeURIComponent(name)}`,
+            `./api/swarms/${encodeURIComponent(targetId)}/members/${encodeURIComponent(name)}`,
             { method: "PATCH", body: { action: "kill" } },
           );
-          showToast(`Killed @${name}.`, "info");
+          if (app.activeSwarmId === targetId) {
+            app.pendingRemoval = null;
+            showToast("Worker removed from swarm.", "info");
+            renderMembers();
+          }
         } catch (err) {
-          showToast(`Failed to kill @${name}: ${err.message}`, "error");
+          if (app.activeSwarmId === targetId && !isBlindModeActive()) showToast(`Could not remove worker: ${err.message}`, "error");
         } finally {
-          killBtn.disabled = false;
+          confirm.disabled = false;
         }
       }
     });
@@ -4758,6 +4122,7 @@
     });
     dom.btnRawRefresh?.addEventListener("click", () => void fetchRawData(true));
     dom.btnRawCopy?.addEventListener("click", async () => {
+      if (isBlindModeActive()) return;
       const txt = dom.rawCodeView?.textContent || "";
       if (!txt) return;
       try {
@@ -4778,12 +4143,6 @@
     dom.modal?.addEventListener("click", (ev) => {
       if (ev.target === dom.modal) closeNewSwarmModal();
     });
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && app.modalOpen) {
-        closeNewSwarmModal();
-      }
-    });
-
     dom.launchModeTabs?.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-launch-mode]");
       if (btn) setLaunchMode(btn.dataset.launchMode);
@@ -4880,6 +4239,11 @@
     });
 
     dom.newSwarmForm?.addEventListener("submit", (ev) => void handleLaunchSwarm(ev));
+    dom.newSwarmForm.addEventListener("input", launchSummary);
+    dom.newSwarmForm.addEventListener("change", launchSummary);
+    dom.newSwarmForm.addEventListener("invalid", (ev) => {
+      if (ev.target.closest("#new-swarm-advanced")) $("new-swarm-advanced").open = true;
+    }, true);
 
     // Providers Management Drawer events
     dom.btnProviders?.addEventListener("click", openProvidersDrawer);
@@ -4890,8 +4254,31 @@
       if (ev.target === dom.providersDrawer) closeProvidersDrawer();
     });
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && app.providersDrawerOpen) {
-        closeProvidersDrawer();
+      const dialog = app.modalOpen ? dom.modal : app.providersDrawerOpen ? dom.providersDrawer : null;
+      if (dialog) keepFocusInDialog(ev, dialog);
+      if (!dialog && ev.altKey && ev.code === "KeyD") {
+        ev.preventDefault();
+        setAdvancedMode(!app.advanced);
+      }
+      if (ev.key !== "Escape" || ev.defaultPrevented) return;
+      if (app.modalOpen) closeNewSwarmModal();
+      else if (app.providersDrawerOpen) closeProvidersDrawer();
+      else if (!$("swarm-rename-form").hidden) {
+        void commitTitleEdit(false);
+        dom.swarmTitleBtn.focus();
+      } else if (dom.swarmSwitcher.open || dom.chromeMore.open) {
+        const disclosure = dom.swarmSwitcher.open ? dom.swarmSwitcher : dom.chromeMore;
+        disclosure.open = false;
+        disclosure.querySelector("summary").focus();
+      } else if (!dom.mentionSuggestions.hidden) {
+        dom.mentionSuggestions.hidden = true;
+        dom.boardComposerInput.focus();
+      } else {
+        const menu = document.activeElement?.closest("details.row-menu[open]");
+        if (menu) {
+          menu.open = false;
+          menu.querySelector("summary").focus();
+        }
       }
     });
 
@@ -4908,7 +4295,7 @@
     dom.btnProviderFormReset?.addEventListener("click", resetProviderForm);
     dom.providerForm?.addEventListener("submit", (ev) => void handleSaveProvider(ev));
 
-    dom.providersConfiguredList?.addEventListener("click", (ev) => {
+    dom.providersList?.addEventListener("click", (ev) => {
       const testBtn = ev.target.closest("[data-test-provider]");
       if (testBtn) {
         void handleTestProvider(testBtn.dataset.testProvider);
@@ -4931,7 +4318,8 @@
   // --------------------------------------------------------------------------
   function updateProvidersBadge() {
     if (!dom.providersCountBadge) return;
-    const count = (app.configuredProviders || []).length;
+    const count = Number(Boolean(app.providersConfigError)) + (app.configuredProviders || []).filter((entry) =>
+      app.providerTestResults.get(entry.id)?.ok === false || app.meta.providers?.[entry.id]?.available === false).length;
     dom.providersCountBadge.hidden = count === 0;
     dom.providersCountBadge.textContent = String(count);
   }
@@ -4953,7 +4341,6 @@
     updateProvidersBadge();
     renderEmptyProviders();
     populateAddMemberRoutes();
-    renderUsageStrip();
     renderMembers();
     if (app.modalOpen) renderModalLineup();
     if (app.providersDrawerOpen) renderProvidersDrawer();
@@ -4976,10 +4363,12 @@
   }
 
   function openProvidersDrawer() {
-    if (!dom.providersDrawer) return;
-    app.lastFocusBeforeDrawer = document.activeElement;
+    if (app.providersDrawerOpen || app.modalOpen || isBlindModeActive()) return;
+    const opener = document.activeElement;
+    app.lastFocusBeforeDrawer = opener?.closest("#chrome-more") ? $("chrome-more-trigger") : opener;
     app.providersDrawerOpen = true;
     dom.providersDrawer.hidden = false;
+    $("app").inert = true;
     renderProvidersDrawer();
     void loadProviders(false);
     requestAnimationFrame(() => dom.providersDrawerClose?.focus());
@@ -4989,6 +4378,7 @@
     if (!dom.providersDrawer) return;
     app.providersDrawerOpen = false;
     dom.providersDrawer.hidden = true;
+    $("app").inert = false;
     if (
       app.lastFocusBeforeDrawer &&
       typeof app.lastFocusBeforeDrawer.focus === "function"
@@ -5076,6 +4466,7 @@
   function beginEditProvider(id) {
     const entry = (app.configuredProviders || []).find((p) => p.id === id);
     if (!entry) return;
+    $("provider-add").open = true;
     app.editingProviderId = entry.id;
     if (dom.providerFormTitle) {
       dom.providerFormTitle.textContent = `Edit Provider: ${entry.id}`;
@@ -5289,113 +4680,55 @@
   }
 
   function renderProvidersDrawer() {
-    if (!dom.providersDrawer) return;
+    const advanced = advancedDetails();
+    dom.providersConfigError.hidden = !app.providersConfigError;
+    dom.providersConfigError.textContent = app.providersConfigError
+      ? (advanced ? app.providersConfigError : "Provider settings need attention.")
+      : "";
 
-    if (dom.providersConfigError) {
-      if (app.providersConfigError) {
-        dom.providersConfigError.hidden = false;
-        dom.providersConfigError.innerHTML = `<div class="alert-content">
-          <span class="alert-title">providers.json error</span>
-          <span class="alert-detail">${escapeHtml(app.providersConfigError)}</span>
-        </div>`;
-      } else {
-        dom.providersConfigError.hidden = true;
-        dom.providersConfigError.innerHTML = "";
-      }
-    }
-
-    const providers = app.meta.providers || {};
-    const configuredIds = new Set(
-      (app.configuredProviders || []).map((c) => String(c.id || "").toLowerCase()),
-    );
-    const catalogCounts = new Map();
-    for (const c of app.meta.catalog || []) {
-      const key = String(c.provider || "").toLowerCase();
-      catalogCounts.set(key, (catalogCounts.get(key) || 0) + 1);
-    }
-
-    const builtinKeys = Object.keys(providers)
-      .filter((k) => !configuredIds.has(k.toLowerCase()) || BUILTIN_PROVIDER_KEYS.has(k.toLowerCase()))
+    const probes = app.meta.providers || {};
+    const custom = new Map(app.configuredProviders.map((entry) => [entry.id, entry]));
+    const ids = [...new Set([...Object.keys(probes), ...custom.keys()])]
       .sort((a, b) => providerMeta(a).order - providerMeta(b).order || a.localeCompare(b));
+    const routes = new Map();
+    for (const { provider } of app.meta.catalog || []) {
+      routes.set(provider, (routes.get(provider) || 0) + 1);
+    }
+    const ready = ids.filter((id) => id !== "mock" && probes[id]?.available && app.providerTestResults.get(id)?.ok !== false);
+    $("providers-ready-count").textContent = `${ready.length} ready`;
 
-    if (dom.providersBuiltinCount) {
-      const ready = builtinKeys.filter((k) => providers[k]?.available).length;
-      dom.providersBuiltinCount.textContent = `${ready}/${builtinKeys.length} ready`;
-    }
-
-    if (dom.providersBuiltinGrid) {
-      dom.providersBuiltinGrid.innerHTML = builtinKeys.length
-        ? builtinKeys
-            .map((k) => {
-              const probe = providers[k] || {};
-              const info = providerMeta(k);
-              const avail = Boolean(probe.available);
-              const routes = catalogCounts.get(k.toLowerCase()) || 0;
-              const detail = probe.bin || (avail ? "ready" : "not detected");
-              return `<div class="provider-builtin-card" data-available="${avail ? "true" : "false"}">
-                <div class="provider-builtin-top">
-                  <span class="provider-builtin-name" title="${escapeHtml(info.label)}">
-                    <span class="provider-dot" data-provider="${escapeHtml(k)}"${providerStyleAttr(k)}></span>
-                    <span>${escapeHtml(info.label)}</span>
-                  </span>
-                  <span class="pill ${avail ? "pill-status-working" : "pill-status-waiting"}">${avail ? "ready" : "offline"}</span>
-                </div>
-                <div class="provider-builtin-meta" title="${escapeHtml(detail)}">${escapeHtml(detail)}</div>
-                <div class="provider-caps-row">${renderCapabilityBadgesHtml(k)}</div>
-                <div class="hint-text">${escapeHtml(String(routes))} model route${routes === 1 ? "" : "s"}</div>
-              </div>`;
-            })
-            .join("")
-        : '<div class="hint-text">No providers reported yet.</div>';
-    }
-
-    const configured = app.configuredProviders || [];
-    if (dom.providersConfiguredCount) {
-      dom.providersConfiguredCount.textContent = `${configured.length} custom`;
-    }
-    if (dom.providersConfiguredList) {
-      if (configured.length === 0) {
-        dom.providersConfiguredList.innerHTML = `<div class="card"><span class="hint-text">No custom providers configured yet. Pick a preset below (Brutal AI / Kimi K3, Ollama, LM Studio, OpenRouter, vLLM, or Custom CLI) to add one.</span></div>`;
-      } else {
-        dom.providersConfiguredList.innerHTML = configured
-          .map((entry) => {
-            const isCli = entry.type === "cli";
-            const probe = providers[entry.id];
-            const avail = probe ? Boolean(probe.available) : true;
-            const confirmingDel = app.pendingProviderDeletes.has(entry.id);
-            const isEditing = app.editingProviderId === entry.id;
-            const isTesting = app.testingProviderIds.has(entry.id);
-            const testRes = app.providerTestResults.get(entry.id);
-            const detailLine = isCli
-              ? `${entry.command || ""}${Array.isArray(entry.args) && entry.args.length ? " " + entry.args.join(" ") : ""} · mode:${entry.mode || "write"} (advisory)`
-              : `${entry.base_url || ""}${entry.api_key_env ? ` · env:${entry.api_key_env}` : " · keyless"}`;
-            const testResultHtml = testRes
-              ? `<div class="provider-test-result" data-ok="${testRes.ok ? "true" : "false"}">${testRes.ok ? "✓ " : "✕ "}${escapeHtml(testRes.message)}</div>`
-              : "";
-            return `<div class="provider-config-card${isEditing ? " is-editing" : ""}">
-              <div class="provider-config-info">
-                <div class="provider-config-head">
-                  <span class="provider-dot" data-provider="${escapeHtml(isCli ? "cli" : "openai")}"></span>
-                  <span class="provider-config-title">${escapeHtml(entry.label || entry.id)}</span>
-                  <span class="pill">${escapeHtml(entry.id)}</span>
-                  <span class="pill pill-provider" data-provider="${escapeHtml(isCli ? "cli" : "openai")}">${isCli ? "CLI" : "OpenAI API"}</span>
-                  ${probe ? `<span class="pill ${avail ? "pill-status-working" : "pill-status-paused"}">${avail ? "ready" : "check env/bin"}</span>` : ""}
-                </div>
-                <div class="provider-config-detail">model: ${escapeHtml(entry.model || "default")}</div>
-                <div class="provider-config-detail">${escapeHtml(detailLine)}</div>
-                <div class="provider-caps-row">${renderCapabilityBadgesHtml(entry.id)}</div>
-                ${testResultHtml}
-              </div>
-              <div class="provider-config-actions">
-                <button type="button" class="btn btn-secondary btn-sm" data-test-provider="${escapeHtml(entry.id)}"${isTesting ? " disabled" : ""}>${isTesting ? "Testing…" : "Test"}</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-edit-provider="${escapeHtml(entry.id)}">Edit</button>
-                <button type="button" class="btn btn-danger btn-sm" data-delete-provider="${escapeHtml(entry.id)}">${confirmingDel ? "Confirm?" : "Delete"}</button>
-              </div>
-            </div>`;
-          })
-          .join("");
-      }
-    }
+    setHtml(dom.providersList, ids.map((id) => {
+      const entry = custom.get(id);
+      const probe = probes[id];
+      const available = Boolean(probe?.available);
+      const testing = app.testingProviderIds.has(id);
+      const result = app.providerTestResults.get(id);
+      const attention = result?.ok === false || Boolean(entry && !available);
+      const status = attention ? "Needs attention" : available ? "Ready" : "Not detected";
+      const statusClass = attention ? "pill-status-error" : available ? "pill-status-working" : "pill-status-waiting";
+      const label = escapeHtml(entry?.label || providerMeta(id).label);
+      const key = escapeHtml(id);
+      const confirm = app.pendingProviderDeletes.has(id);
+      const config = entry?.type === "cli"
+        ? [entry.command, ...(entry.args || [])].join(" ")
+        : [entry?.base_url, entry?.api_key_env].filter(Boolean).join(" · ");
+      return `<article class="provider-row">
+        <div class="provider-row-name">${providerDot(id)}<strong>${label}</strong></div>
+        <div><span class="pill ${statusClass}">${status}</span></div>
+        <div class="provider-row-capability">${available && !attention ? (isChatOnlyProvider(id) ? "Chat-only" : isBakeoffEligibleProvider(id) ? "Can compete" : "") : ""}</div>
+        ${entry ? `<details class="row-menu" data-preserve-key="provider-${key}">
+          <summary class="btn btn-icon" aria-label="Actions for ${label}">⋯</summary>
+          <div class="row-menu-content">
+            <button type="button" data-test-provider="${key}"${testing ? " disabled" : ""}>${testing ? "Testing…" : "Test connection"}</button>
+            <button type="button" data-edit-provider="${key}">Edit</button>
+            <button type="button" data-delete-provider="${key}">${confirm ? "Confirm removal" : "Remove…"}</button>
+          </div>
+        </details>` : ""}
+        ${advanced ? `<p class="provider-row-detail">${escapeHtml([id, probe?.bin, config, entry?.model, `${routes.get(id) || 0} routes`].filter(Boolean).join(" · "))}</p>` : ""}
+        ${result ? `<p class="provider-row-detail" role="status">${escapeHtml(advanced ? result.message : result.ok ? "Connection test passed." : "Connection test failed.")}</p>` : ""}
+      </article>`;
+    }).join("") || '<p class="hint-text">No providers reported.</p>');
+    updateProvidersBadge();
   }
 
   // --------------------------------------------------------------------------
@@ -5404,6 +4737,11 @@
   async function init() {
     initTheme();
     bindEvents();
+    try {
+      setAdvancedMode(localStorage.getItem(DENSITY_STORAGE_KEY) === "true", false);
+    } catch {
+      setAdvancedMode(false, false);
+    }
 
     await Promise.all([loadMeta(), loadProviders(false), refreshSwarmList()]);
 

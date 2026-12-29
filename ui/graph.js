@@ -1,9 +1,10 @@
-(function (global) {
+const { api, computeLayout, placeEdgeCountLabels } = (() => {
   'use strict';
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STYLE_ID = 'cross-swarm-graph-styles';
   const SPEEDS = [1, 2, 4];
+  const motion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 
   const PROVIDER_THEMES = {
     agy: { dark: '#2dd4bf', light: '#0d9488', label: 'AGY' },
@@ -37,13 +38,13 @@
     style.id = STYLE_ID;
     style.textContent = `
 .csg-root {
-  --csg-bg: var(--bg, var(--background, #0b0e15));
+  --csg-bg: var(--bg, var(--background, #090b10));
   --csg-fg: var(--fg, var(--foreground, #eef2f8));
-  --csg-card: var(--surface, var(--card, #131822));
-  --csg-toolbar-bg: var(--surface, var(--card, #131822));
+  --csg-card: var(--surface, var(--card, #121722));
+  --csg-toolbar-bg: var(--surface, var(--card, #121722));
   --csg-border: var(--border-color, var(--border, rgba(148, 163, 184, 0.2)));
   --csg-primary: var(--accent, var(--primary, #5b8cff));
-  --csg-muted: var(--fg-muted, var(--muted-foreground, #8896ad));
+  --csg-muted: var(--fg-muted, var(--muted-foreground, #8492a8));
   --csg-surface-2: rgba(148, 163, 184, 0.08);
   --csg-surface-hover: rgba(148, 163, 184, 0.16);
   --csg-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
@@ -52,7 +53,7 @@
   flex-direction: column;
   width: 100%;
   height: 100%;
-  min-height: 420px;
+  min-height: 0;
   background: var(--csg-bg);
   color: var(--csg-fg);
   border: 1px solid var(--csg-border);
@@ -64,13 +65,13 @@
 }
 
 .csg-root[data-csg-theme="dark"] {
-  --csg-bg: #0b0e15;
+  --csg-bg: #090b10;
   --csg-fg: #eef2f8;
-  --csg-card: #131822;
-  --csg-toolbar-bg: #131822;
+  --csg-card: #121722;
+  --csg-toolbar-bg: #121722;
   --csg-border: rgba(255, 255, 255, 0.095);
   --csg-primary: #5b8cff;
-  --csg-muted: #8896ad;
+  --csg-muted: #8492a8;
   --csg-surface-2: rgba(148, 163, 184, 0.08);
   --csg-surface-hover: rgba(148, 163, 184, 0.16);
   --csg-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
@@ -183,17 +184,6 @@
   letter-spacing: 0.01em;
 }
 
-.csg-live-pill.is-live {
-  background: rgba(16, 185, 129, 0.16);
-  border-color: rgba(16, 185, 129, 0.5);
-  color: #10b981;
-}
-
-.csg-root[data-csg-theme="light"] .csg-live-pill.is-live {
-  color: #047857;
-  background: rgba(16, 185, 129, 0.14);
-}
-
 .csg-live-dot {
   width: 7px;
   height: 7px;
@@ -273,7 +263,7 @@
 .csg-stage {
   position: relative;
   flex: 1 1 auto;
-  min-height: 270px;
+  min-height: 0;
   overflow: hidden;
   user-select: none;
   touch-action: none;
@@ -653,6 +643,62 @@
   }
 }
 
+
+.csg-root[data-live="true"] .csg-replay-controls,
+.csg-root[data-live="true"] :is(.csg-range, .csg-seq-counter),
+.csg-root[data-live="false"] [data-act="replay"] { display: none; }
+.csg-scrubber-wrap { min-width: 0; flex-basis: 0; justify-content: flex-end; }
+.csg-view-menu { position: relative; }
+.csg-view-menu summary { list-style: none; }
+.csg-view-menu summary::-webkit-details-marker { display: none; }
+.csg-view-actions {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 132px;
+  display: grid;
+  gap: 3px;
+  padding: 5px;
+  border: 1px solid var(--csg-border);
+  border-radius: 9px;
+  background: var(--csg-card);
+  box-shadow: var(--csg-shadow);
+}
+.csg-view-actions button { justify-content: flex-start; }
+.csg-live-pill.is-live { color: var(--csg-fg); border-color: var(--csg-border); background: transparent; }
+.csg-mobile-view, .csg-handoffs { display: none; }
+.csg-toolbar { flex: 0 0 auto; }
+.csg-preview { flex-shrink: 0; border: 0; border-top: 1px solid var(--csg-border); text-align: start; }
+.csg-preview:disabled { cursor: default; }
+.csg-handoff-list { list-style: none; margin: 0; padding: 0 10px; }
+.csg-handoff-list li { border-bottom: 1px solid var(--csg-border); }
+.csg-handoff-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 54px;
+  width: 100%;
+  padding: 7px 2px;
+  border: 0;
+  color: var(--csg-fg);
+  background: transparent;
+  text-align: start;
+  gap: 2px 8px;
+  cursor: pointer;
+}
+.csg-handoff-route, .csg-handoff-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.csg-handoff-text, .csg-handoff-seq, .csg-handoff-empty { color: var(--csg-muted); }
+.csg-handoff-text { grid-column: 1 / -1; font-size: 12px; }
+.csg-handoff-empty { padding: 12px 0; }
+@media (max-width: 520px) {
+  .csg-mobile-view { display: inline-flex; }
+  .csg-root:not([data-mobile-graph="true"]) :is(.csg-stage, .csg-preview, .csg-view-menu, .csg-replay-controls, .csg-scrubber-wrap, [data-act="replay"]) { display: none; }
+  .csg-root:not([data-mobile-graph="true"]) .csg-handoffs { display: block; flex: 1 1 auto; overflow-y: auto; min-height: 0; }
+}
+@media (pointer: coarse) {
+  .csg-btn { min-height: 44px; }
+  .csg-btn-icon, .csg-zoom-controls .csg-btn { min-width: 44px; }
+}
 @keyframes csg-pulse-ring {
   0% { transform: scale(1); opacity: 0.72; }
   75% { transform: scale(2.35); opacity: 0; }
@@ -876,6 +922,7 @@
     // Determine visible nodes when hideInactive is enabled
     let visibleNodes = rawMembers.map((m) => ({
       ...m,
+      advanced: snapshot?.advanced === true,
       broadcastCount: broadcastCountByAgent.get(m.id) || 0,
       slicePosts: slicePostsByAgent.get(m.id) || 0,
     }));
@@ -958,7 +1005,7 @@
 
   function measurePill(node, showAllBadge) {
     const nameLen = String(node.name || node.id || '').length;
-    const subLen = shortModelLabel(node).length;
+    const subLen = node.advanced ? shortModelLabel(node).length : 0;
     const textChars = Math.max(nameLen, Math.ceil(subLen * 0.82));
     const badgeExtra = showAllBadge && node.broadcastCount > 0 ? 12 : 0;
     const w = clamp(Math.round(58 + textChars * 7.4 + badgeExtra), 112, 196);
@@ -1003,15 +1050,15 @@
       anchors.set(peers[1].id, { x: cx + spreadX, y: botY });
     } else if (hasCoordinator) {
       // Coordinator anchored gently above center; peers arrayed radially on a balanced ellipse
-      anchors.set(ordered[0].id, { x: cx, y: cy - height * 0.02 });
+      anchors.set(ordered[0].id, { x: cx, y: height * 0.15 });
       const rx = clamp(width * 0.35, 135, width * 0.41);
-      const ry = clamp(height * 0.34, 115, height * 0.38);
-      const startAngle = -Math.PI / 2;
+      const ry = height * 0.27;
+      const startAngle = Math.PI / 2;
       peers.forEach((p, idx) => {
         const angle = startAngle + (idx * Math.PI * 2) / peers.length;
         anchors.set(p.id, {
           x: cx + Math.cos(angle) * rx,
-          y: cy + Math.sin(angle) * ry,
+          y: height * 0.58 + Math.sin(angle) * ry,
         });
       });
     } else {
@@ -1235,14 +1282,12 @@
 
     const start = intersectPillEdge(fromPos.x, fromPos.y, fromPos.w, fromPos.h, ctrl.x, ctrl.y, 4);
     const end = intersectPillEdge(toPos.x, toPos.y, toPos.w, toPos.h, ctrl.x, ctrl.y, 9);
-    const mid = evalQuadBezier(start, ctrl, end, 0.5);
     const endAngle = Math.atan2(end.y - ctrl.y, end.x - ctrl.x);
 
     return {
       start,
       ctrl,
       end,
-      mid,
       endAngle,
       d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
     };
@@ -1251,6 +1296,38 @@
   /* ------------------------------------------------------------------------
    * Main Interactive Graph Instance
    * ------------------------------------------------------------------------ */
+
+  function placeEdgeCountLabels(edges, geometries, positions, width, height) {
+    const labels = new Map();
+    const nodes = [...positions.values()];
+    const overlaps = (a, b, gap) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 + gap &&
+      Math.abs(a.y - b.y) < (a.h + b.h) / 2 + gap;
+    for (const edge of edges) {
+      const geometry = geometries.get(edge.key);
+      if (!geometry) continue;
+      const text = String(edge.weight);
+      const w = Math.max(20, 11 + text.length * 6.5);
+      const h = 17;
+      for (const t of [0.5, 0.38, 0.62, 0.26, 0.74]) {
+        const { x, y } = evalQuadBezier(geometry.start, geometry.ctrl, geometry.end, t);
+        const label = { x, y, w, h, text };
+        if (x < w / 2 + 4 || x > width - w / 2 - 4 || y < h / 2 + 4 || y > height - h / 2 - 4) continue;
+        if (nodes.some((node) => overlaps(label, node, 9))) continue;
+        if ([...labels.values()].some((other) => overlaps(label, other, 5))) continue;
+        labels.set(edge.key, label);
+        break;
+      }
+    }
+    return labels;
+  }
+
+  function plainCaption(text) {
+    return String(text || '')
+      .replace(/^\s*(?:[`~]{3,}[^\n]*|#{1,6}(?=\s)|>|[-+*](?=\s)|\d+[.)](?=\s))/gm, '')
+      .replace(/!?\[([^\]]*)\]\([^\n)]*\)/g, '$1')
+      .replace(/[`*_~]/g, '')
+      .replace(/\s+/g, ' ').trim();
+  }
 
   function createGraphInstance() {
     let container = null;
@@ -1265,6 +1342,7 @@
     let currentSwarmId = null;
     let hasInitializedSwarm = false;
     let explicitTheme = null;
+    const messageCaption = (message) => currentSnapshot?.blind ? message.text : plainCaption(message.text);
 
     // Interactive state
     let isLive = true;
@@ -1286,7 +1364,9 @@
     let panY = 0;
     let lastPositions = new Map();
     let pinnedPositions = new Map();
-    let lastEdgeGeoms = new Map();
+    const lastEdgeGeoms = new Map();
+    let countLabels = new Map();
+    let handoffSignature = "";
     let lastFrameData = null;
 
     // Animation state
@@ -1302,17 +1382,16 @@
     function resolvePalette() {
       const fallbackDark = {
         isLight: false,
-        bg: '#0b0e15',
+        bg: '#090b10',
         fg: '#eef2f8',
-        card: '#131822',
-        toolbarBg: '#131822',
+        card: '#121722',
+        toolbarBg: '#121722',
         border: 'rgba(148, 163, 184, 0.22)',
         borderHex: '#283244',
         primary: '#5b8cff',
-        muted: '#8896ad',
+        muted: '#8492a8',
         edgeBase: 'rgba(148, 163, 184, 0.44)',
         edgeViaAll: 'rgba(148, 163, 184, 0.30)',
-        dotGrid: 'rgba(148, 163, 184, 0.13)',
         pillShadow: 'rgba(0, 0, 0, 0.36)',
         countBg: '#101521',
         statusOk: '#22c55e',
@@ -1332,7 +1411,6 @@
         muted: '#5b6b82',
         edgeBase: 'rgba(51, 65, 85, 0.42)',
         edgeViaAll: 'rgba(100, 116, 139, 0.28)',
-        dotGrid: 'rgba(15, 23, 42, 0.085)',
         pillShadow: 'rgba(15, 23, 42, 0.09)',
         countBg: '#f8fafc',
         statusOk: '#16a34a',
@@ -1388,6 +1466,7 @@
     function providerColor(provider, palette) {
       const key = String(provider || '').toLowerCase();
       const isLight = Boolean(palette && palette.isLight);
+      if (key === 'neutral') return palette.muted;
       const entry = PROVIDER_THEMES[key];
       if (entry) {
         const val = isLight ? entry.light : entry.dark;
@@ -1430,7 +1509,9 @@
 
       root.innerHTML = `
         <div class="csg-toolbar" role="toolbar" aria-label="Graph replay and view controls">
-          <div class="csg-group">
+          <button type="button" class="csg-btn csg-mobile-view" data-act="toggle-view">View graph</button>
+          <button type="button" class="csg-btn" data-act="replay">Replay</button>
+          <div class="csg-group csg-replay-controls">
             <button type="button" class="csg-btn csg-btn-icon" data-act="step-back" title="Step back (Left arrow)" aria-label="Step back">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><path d="M3 3h2v10H3V3zm3.5 5L13 3v10L6.5 8z"/></svg>
             </button>
@@ -1445,24 +1526,19 @@
           </div>
 
           <div class="csg-scrubber-wrap">
-            <input type="range" class="csg-range" min="0" max="0" value="0" aria-label="Timeline replay scrubber" />
+            <input type="range" name="graph-timeline" class="csg-range" min="0" max="0" value="0" aria-label="Timeline replay scrubber" />
             <span class="csg-seq-counter">#0 / #0</span>
             <button type="button" class="csg-btn csg-live-pill is-live" data-act="live" title="Snap to live latest messages">
-              <span class="csg-live-dot"></span>
               <span class="csg-live-label">Live</span>
             </button>
           </div>
 
-          <span class="csg-sep" aria-hidden="true"></span>
-
-          <div class="csg-group">
-            <button type="button" class="csg-btn" data-act="hide-inactive" title="Hide members without activity in current view" aria-pressed="false">Hide inactive</button>
-            <button type="button" class="csg-btn" data-act="expand-all" title="Expand @all broadcasts into individual edges" aria-pressed="false">Expand @all</button>
-          </div>
-
-          <span class="csg-sep" aria-hidden="true"></span>
-
-          <div class="csg-group">
+          <details class="csg-view-menu">
+            <summary class="csg-btn">View <span aria-hidden="true">⋯</span></summary>
+            <div class="csg-view-actions">
+              <button type="button" class="csg-btn" data-act="zoom-fit">Fit</button>
+              <button type="button" class="csg-btn" data-act="hide-inactive" aria-pressed="false">Hide inactive</button>
+              <button type="button" class="csg-btn" data-act="expand-all" aria-pressed="false">Expand @all</button>
             <button type="button" class="csg-btn" data-act="export-svg" title="Export standalone themed SVG" aria-label="Export SVG">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8m0 0l-3-3m3 3l3-3M2.5 12.5h11"/></svg>
               Export SVG
@@ -1471,17 +1547,15 @@
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.8"/><circle cx="5.7" cy="6.6" r="1"/><path d="M14 10.5l-3.2-3.2-4.6 4.7"/></svg>
               Export PNG
             </button>
-            <span class="csg-primary-probe" style="display:none;color:var(--csg-primary)"></span>
-          </div>
+              <span class="csg-primary-probe" style="display:none;color:var(--csg-primary)"></span>
+            </div>
+          </details>
         </div>
+        <section class="csg-handoffs" aria-label="Handoffs"><ol class="csg-handoff-list"></ol></section>
 
         <div class="csg-stage">
-          <div class="csg-hud-stats"></div>
           <svg class="csg-svg" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Cross-Swarm communication graph">
             <defs>
-              <pattern class="csg-grid-pattern" width="22" height="22" patternUnits="userSpaceOnUse">
-                <circle class="csg-grid-dot" cx="2" cy="2" r="1.1"></circle>
-              </pattern>
               <filter class="csg-glow-filter" x="-40%" y="-40%" width="180%" height="180%">
                 <feGaussianBlur stdDeviation="3.2" result="blur"></feGaussianBlur>
                 <feMerge>
@@ -1490,7 +1564,6 @@
                 </feMerge>
               </filter>
             </defs>
-            <rect class="csg-grid-rect" x="-2000" y="-2000" width="6000" height="6000"></rect>
             <g class="csg-viewport">
               <g class="csg-layer-edges"></g>
               <g class="csg-layer-active-edges"></g>
@@ -1501,7 +1574,6 @@
 
           <div class="csg-zoom-controls">
             <button type="button" class="csg-btn" data-act="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
-            <button type="button" class="csg-btn" data-act="zoom-fit" title="Reset view &amp; layout" aria-label="Fit graph">Fit</button>
             <button type="button" class="csg-btn" data-act="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
           </div>
 
@@ -1512,16 +1584,12 @@
           </div>
         </div>
 
-        <div class="csg-preview" role="region" aria-label="Active replay message preview"></div>
+        <button type="button" class="csg-preview" aria-label="Open selected handoff in Board"></button>
       `;
 
       // Unique IDs per mount so multiple instances or SVGs never clash
       const uid = 'csg-' + Math.random().toString(36).slice(2, 8);
-      const gridPattern = root.querySelector('.csg-grid-pattern');
-      const gridRect = root.querySelector('.csg-grid-rect');
       const glowFilter = root.querySelector('.csg-glow-filter');
-      gridPattern.id = `${uid}-grid`;
-      gridRect.setAttribute('fill', `url(#${uid}-grid)`);
       glowFilter.id = `${uid}-glow`;
 
       refs = {
@@ -1529,13 +1597,14 @@
         toolbar: root.querySelector('.csg-toolbar'),
         stage: root.querySelector('.csg-stage'),
         svg: root.querySelector('.csg-svg'),
-        gridDot: root.querySelector('.csg-grid-dot'),
+        handoffs: root.querySelector('.csg-handoff-list'),
+        btnReplay: root.querySelector('[data-act="replay"]'),
+        btnMobileView: root.querySelector('[data-act="toggle-view"]'),
         viewport: root.querySelector('.csg-viewport'),
         layerEdges: root.querySelector('.csg-layer-edges'),
         layerActiveEdges: root.querySelector('.csg-layer-active-edges'),
         layerPackets: root.querySelector('.csg-layer-packets'),
         layerNodes: root.querySelector('.csg-layer-nodes'),
-        hudStats: root.querySelector('.csg-hud-stats'),
         tooltip: root.querySelector('.csg-tooltip'),
         empty: root.querySelector('.csg-empty'),
         preview: root.querySelector('.csg-preview'),
@@ -1655,6 +1724,8 @@
       if (!refs) return;
       const total = lastFrameData ? lastFrameData.totalMessages : 0;
       const shownCursor = clamp(cursor, 0, total);
+      rootEl.dataset.live = String(isLive);
+      refs.btnReplay.disabled = total === 0;
 
       refs.range.max = String(total);
       refs.range.value = String(shownCursor);
@@ -1899,41 +1970,16 @@
 
     function showMemberTooltip(member, clientX, clientY) {
       if (!refs || !member) return;
-      const palette = resolvePalette();
-      const color = providerColor(member.provider, palette);
       const statusText = member.killed ? 'killed' : (member.status || 'waiting');
-      const modelFull = member.model
-        ? `${member.model}${member.effort ? ` (${member.effort})` : ''}`
-        : providerLabel(member.provider);
-      const turns = Number(member.turns) || 0;
-      const posts = isLive ? (Number(member.posts) || member.slicePosts || 0) : (member.slicePosts || 0);
-      const ncTokens = nonCachedTokens(member);
-      const outTokens = Number(member.tokens && member.tokens.output) || 0;
-
+      const advanced = member.advanced;
       refs.tooltip.innerHTML = `
         <div class="csg-tt-head">
-          <span class="csg-tt-name">
-            <span style="width:8px;height:8px;border-radius:50%;background:${escapeHtml(color)};display:inline-block"></span>
-            ${escapeHtml(member.name || member.id)}
-          </span>
-          <span class="csg-tt-badge" style="color:${escapeHtml(color)}">${escapeHtml(providerLabel(member.provider))} · ${escapeHtml(statusText)}</span>
+          <span class="csg-tt-name">${escapeHtml(member.name || member.id)}</span>
+          <span class="csg-tt-badge">${escapeHtml(statusText)}</span>
         </div>
-        <div class="csg-tt-model">${escapeHtml(modelFull)}${member.role ? ` · ${escapeHtml(member.role)}` : ''}</div>
-        ${member.activity && !member.killed ? `<div class="csg-tt-activity">${escapeHtml(truncate(member.activity, 56))}</div>` : ''}
-        <div class="csg-tt-grid">
-          <div class="csg-tt-metric">
-            <span class="csg-tt-metric-label">Turns</span>
-            <span class="csg-tt-metric-val">${escapeHtml(formatCompact(turns))}</span>
-          </div>
-          <div class="csg-tt-metric">
-            <span class="csg-tt-metric-label">Posts</span>
-            <span class="csg-tt-metric-val">${escapeHtml(formatCompact(posts))}${member.broadcastCount > 0 ? ` <span style="font-weight:500;color:var(--csg-muted)">(@all ${member.broadcastCount})</span>` : ''}</span>
-          </div>
-          <div class="csg-tt-metric">
-            <span class="csg-tt-metric-label">Non-cached</span>
-            <span class="csg-tt-metric-val" title="Output: ${escapeHtml(formatCompact(outTokens))}">${escapeHtml(formatCompact(ncTokens))}</span>
-          </div>
-        </div>
+        ${advanced ? `<div class="csg-tt-model">${escapeHtml([providerLabel(member.provider), member.model, member.effort, member.role].filter(Boolean).join(' · '))}</div>
+        <div class="csg-tt-metric-label">${formatCompact(Number(member.turns) || 0)} turns · ${formatCompact(nonCachedTokens(member))} new tokens</div>` : ''}
+        ${!currentSnapshot?.blind && member.activity && !member.killed ? `<div class="csg-tt-activity">${escapeHtml(truncate(member.activity, 56))}</div>` : ''}
       `;
       refs.tooltip.classList.add('is-visible');
       positionTooltip(clientX, clientY);
@@ -2013,6 +2059,7 @@
       const el = refs.preview;
       const msg = frame && frame.activeMessage ? frame.activeMessage : null;
       if (!msg) {
+        el.disabled = true;
         el.classList.remove('is-clickable');
         el.removeAttribute('data-seq');
         el.innerHTML = frame && frame.totalMessages > 0
@@ -2027,9 +2074,10 @@
       const recipText = frame.activeRecipientNames.length > 0
         ? frame.activeRecipientNames.join(', ')
         : `#${msg.channel || 'main'}`;
-      const snippet = truncate(msg.text || '', 120);
-      const firstTag = Array.isArray(msg.tags) && msg.tags.length > 0 ? msg.tags[0] : '';
+      const snippet = truncate(messageCaption(msg), 120);
+      const firstTag = currentSnapshot?.advanced && Array.isArray(msg.tags) && msg.tags.length > 0 ? msg.tags[0] : '';
 
+      el.disabled = false;
       el.classList.add('is-clickable');
       el.setAttribute('data-seq', String(msg.seq));
       el.title = 'Click to jump to this message on the Board';
@@ -2051,6 +2099,19 @@
      * Main SVG Render Pipeline
      * ---------------------------------------------------------------------- */
 
+    function renderHandoffs(frame) {
+      const rows = frame.allMessages.map((msg) => {
+        const mentions = [...(msg.all ? ['@all'] : []), ...(msg.mentions || []).map((name) => `@${name}`)];
+        return [msg.seq, msg.agent, mentions.join(', ') || `#${msg.channel || 'main'}`, messageCaption(msg)];
+      });
+      const signature = JSON.stringify(rows);
+      if (signature === handoffSignature) return;
+      handoffSignature = signature;
+      refs.handoffs.innerHTML = rows.length ? rows.map(([seq, agent, to, text]) =>
+        `<li><button type="button" data-handoff="${Number(seq)}"><span class="csg-handoff-route"><strong>${escapeHtml(agent)}</strong> <span aria-hidden="true">→</span> ${escapeHtml(to)}</span><span class="csg-handoff-seq">#${Number(seq)}</span><span class="csg-handoff-text">${escapeHtml(text)}</span></button></li>`).join('')
+        : '<li class="csg-handoff-empty">No handoffs yet.</li>';
+    }
+
     function renderEdgesOnly(frame, palette) {
       const edgeLayer = refs.layerEdges;
       const activeLayer = refs.layerActiveEdges;
@@ -2065,13 +2126,18 @@
       const nodeById = new Map(frame.nodes.map((n) => [n.id, n]));
 
       for (const edge of frame.edges) {
-        const fromPos = lastPositions.get(edge.from);
-        const toPos = lastPositions.get(edge.to);
-        if (!fromPos || !toPos) continue;
+        const from = lastPositions.get(edge.from);
+        const to = lastPositions.get(edge.to);
+        if (from && to) lastEdgeGeoms.set(edge.key, computeEdgeGeometry(from, to, reverseLookup.has(`${edge.to}\u0000${edge.from}`), center));
+      }
+      const shown = frame.edges.filter((edge) => currentSnapshot?.advanced || frame.activeEdgeKeys.has(edge.key) ||
+        edge.from === selectedMember || edge.to === selectedMember)
+        .sort((a, b) => Number(frame.activeEdgeKeys.has(b.key)) - Number(frame.activeEdgeKeys.has(a.key)) || b.weight - a.weight);
+      countLabels = placeEdgeCountLabels(shown, lastEdgeGeoms, lastPositions, viewW, viewH);
 
-        const hasReverse = reverseLookup.has(`${edge.to}\u0000${edge.from}`);
-        const geom = computeEdgeGeometry(fromPos, toPos, hasReverse, center);
-        lastEdgeGeoms.set(edge.key, geom);
+      for (const edge of frame.edges) {
+        const geom = lastEdgeGeoms.get(edge.key);
+        if (!geom) continue;
 
         const isActive = frame.activeEdgeKeys.has(edge.key);
         const sender = nodeById.get(edge.from);
@@ -2130,32 +2196,19 @@
           fill: strokeColor,
         }));
 
-        // Count pill at Bezier midpoint
-        const countLabel = String(edge.weight);
-        const pillW = Math.max(20, 11 + countLabel.length * 6.5);
-        const pillH = 17;
-        g.appendChild(createSvgEl('rect', {
-          x: (geom.mid.x - pillW / 2).toFixed(1),
-          y: (geom.mid.y - pillH / 2).toFixed(1),
-          width: pillW.toFixed(1),
-          height: pillH,
-          rx: 8.5,
-          fill: isActive ? accent : palette.countBg,
-          stroke: isActive ? accent : palette.border,
-          'stroke-width': isActive ? 1.2 : 1,
-        }));
-
-        const countText = createSvgEl('text', {
-          x: geom.mid.x.toFixed(1),
-          y: (geom.mid.y + 3.6).toFixed(1),
-          'text-anchor': 'middle',
-          'font-size': '10',
-          'font-weight': '700',
-          fill: isActive ? '#ffffff' : palette.fg,
-          style: 'font-variant-numeric: tabular-nums; pointer-events: none;',
-        });
-        countText.textContent = countLabel;
-        g.appendChild(countText);
+        const label = countLabels.get(edge.key);
+        if (label) {
+          g.appendChild(createSvgEl('rect', {
+            x: label.x - label.w / 2, y: label.y - label.h / 2, width: label.w, height: label.h, rx: 8.5,
+            fill: palette.countBg, stroke: isActive ? accent : palette.border,
+          }));
+          const text = createSvgEl('text', {
+            x: label.x, y: label.y + 3.6, 'text-anchor': 'middle', 'font-size': '10', 'font-weight': '700',
+            fill: palette.fg, 'pointer-events': 'none',
+          });
+          text.textContent = label.text;
+          g.appendChild(text);
+        }
 
         // Wide invisible hit path for effortless hover
         const hitPath = createSvgEl('path', {
@@ -2193,7 +2246,6 @@
       const palette = resolvePalette();
 
       refs.svg.setAttribute('viewBox', `0 0 ${viewW} ${viewH}`);
-      refs.gridDot.setAttribute('fill', palette.dotGrid);
 
       const frame = buildFrameData(currentSnapshot, cursor, {
         hideInactive,
@@ -2205,13 +2257,6 @@
       // Empty state
       const hasNodes = frame.nodes.length > 0;
       refs.empty.style.display = hasNodes ? 'none' : 'flex';
-      refs.hudStats.style.display = hasNodes ? 'inline-flex' : 'none';
-
-      if (hasNodes) {
-        const modeLabel = isLive ? 'Live' : 'Replay';
-        refs.hudStats.innerHTML = `<strong>${frame.nodes.length}</strong> ${frame.nodes.length === 1 ? 'member' : 'members'} · <strong>${frame.edges.length}</strong> ${frame.edges.length === 1 ? 'edge' : 'edges'} · ${modeLabel}`;
-      }
-
       // Compute layout
       lastPositions = computeLayout(
         frame.nodes,
@@ -2298,15 +2343,6 @@
 
         if (isWorking) {
           g.appendChild(createSvgEl('circle', {
-            class: 'csg-status-pulse',
-            cx: dotX.toFixed(1),
-            cy: dotY,
-            r: 5,
-            fill: 'none',
-            stroke: palette.statusOk,
-            'stroke-width': 1.8,
-          }));
-          g.appendChild(createSvgEl('circle', {
             cx: dotX.toFixed(1),
             cy: dotY,
             r: 4.5,
@@ -2346,7 +2382,7 @@
         const nameLabel = truncate(node.name || node.id, 18);
         const nameEl = createSvgEl('text', {
           x: textX.toFixed(1),
-          y: -3,
+          y: node.advanced ? -3 : 4,
           'font-size': '12.5',
           'font-weight': '650',
           fill: isKilled ? palette.muted : palette.fg,
@@ -2364,7 +2400,7 @@
           fill: palette.muted,
         });
         subEl.textContent = shortModelLabel(node);
-        g.appendChild(subEl);
+        if (node.advanced) g.appendChild(subEl);
 
         // @all N badge when Expand @all is OFF
         if (!expandAll && node.broadcastCount > 0) {
@@ -2441,8 +2477,9 @@
       applyHoverDimming();
       updateToolbarState();
       renderPreviewStrip(frame, palette);
+      renderHandoffs(frame);
 
-      if (animatePacket && frame.activeMessage) {
+      if (animatePacket && frame.activeMessage && !motion?.matches) {
         triggerPacketAnimation(frame, palette);
       }
     }
@@ -2472,13 +2509,7 @@
 
       const parts = [];
       parts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">`);
-      parts.push(`<defs>
-        <pattern id="csg-exp-grid" width="22" height="22" patternUnits="userSpaceOnUse">
-          <circle cx="2" cy="2" r="1.1" fill="${escapeXml(palette.dotGrid)}"/>
-        </pattern>
-      </defs>`);
       parts.push(`<rect x="0" y="0" width="${totalW}" height="${totalH}" fill="${escapeXml(palette.bg)}"/>`);
-      parts.push(`<rect x="0" y="${headerH}" width="${totalW}" height="${viewH}" fill="url(#csg-exp-grid)"/>`);
 
       // Header bar
       parts.push(`<rect x="0" y="0" width="${totalW}" height="${headerH}" fill="${escapeXml(palette.toolbarBg || palette.card)}"/>`);
@@ -2519,11 +2550,11 @@
         const rightY = tipY - sin * headLen - cos * headHalf;
         parts.push(`<polygon points="${tipX.toFixed(1)},${tipY.toFixed(1)} ${leftX.toFixed(1)},${leftY.toFixed(1)} ${rightX.toFixed(1)},${rightY.toFixed(1)}" fill="${escapeXml(strokeColor)}"/>`);
 
-        const countLabel = String(edge.weight);
-        const pillW = Math.max(20, 11 + countLabel.length * 6.5);
-        const pillH = 17;
-        parts.push(`<rect x="${(geom.mid.x - pillW / 2).toFixed(1)}" y="${(geom.mid.y - pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH}" rx="8.5" fill="${escapeXml(isActive ? accent : palette.countBg)}" stroke="${escapeXml(isActive ? accent : palette.border)}" stroke-width="${isActive ? 1.2 : 1}"/>`);
-        parts.push(`<text x="${geom.mid.x.toFixed(1)}" y="${(geom.mid.y + 3.6).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="${escapeXml(isActive ? '#ffffff' : palette.fg)}">${escapeXml(countLabel)}</text>`);
+        const label = countLabels.get(edge.key);
+        if (label) {
+          parts.push(`<rect x="${label.x - label.w / 2}" y="${label.y - label.h / 2}" width="${label.w}" height="${label.h}" rx="8.5" fill="${escapeXml(palette.countBg)}" stroke="${escapeXml(isActive ? accent : palette.border)}"/>`);
+          parts.push(`<text x="${label.x}" y="${label.y + 3.6}" text-anchor="middle" font-size="10" font-weight="700" fill="${escapeXml(palette.fg)}">${escapeXml(label.text)}</text>`);
+        }
       }
 
       // Nodes
@@ -2554,8 +2585,8 @@
         }
 
         const textX = -pos.w / 2 + 32;
-        parts.push(`<text x="${textX.toFixed(1)}" y="-3" font-size="12.5" font-weight="650" fill="${escapeXml(isKilled ? palette.muted : palette.fg)}"${isKilled ? ' text-decoration="line-through"' : ''}>${escapeXml(truncate(node.name || node.id, 18))}</text>`);
-        parts.push(`<text x="${textX.toFixed(1)}" y="12" font-size="10" font-weight="500" fill="${escapeXml(palette.muted)}">${escapeXml(shortModelLabel(node))}</text>`);
+        parts.push(`<text x="${textX.toFixed(1)}" y="${node.advanced ? -3 : 4}" font-size="12.5" font-weight="650" fill="${escapeXml(isKilled ? palette.muted : palette.fg)}"${isKilled ? ' text-decoration="line-through"' : ''}>${escapeXml(truncate(node.name || node.id, 18))}</text>`);
+        if (node.advanced) parts.push(`<text x="${textX.toFixed(1)}" y="12" font-size="10" font-weight="500" fill="${escapeXml(palette.muted)}">${escapeXml(shortModelLabel(node))}</text>`);
 
         if (!expandAll && node.broadcastCount > 0) {
           const badgeText = `@all ${node.broadcastCount}`;
@@ -2576,7 +2607,7 @@
         const msg = frame.activeMessage;
         const fy = headerH + viewH;
         const recip = frame.activeRecipientNames.join(', ');
-        const caption = `#${msg.seq}  ${msg.agent} → ${recip}:  ${truncate(msg.text || '', 96)}`;
+        const caption = `#${msg.seq}  ${msg.agent} → ${recip}:  ${truncate(messageCaption(msg), 96)}`;
         parts.push(`<rect x="0" y="${fy}" width="${totalW}" height="${footerH}" fill="${escapeXml(palette.toolbarBg || palette.card)}"/>`);
         parts.push(`<line x1="0" y1="${fy}" x2="${totalW}" y2="${fy}" stroke="${escapeXml(palette.border)}" stroke-width="1"/>`);
         parts.push(`<text x="18" y="${fy + 25}" font-size="11.5" font-weight="500" fill="${escapeXml(palette.muted)}">${escapeXml(caption)}</text>`);
@@ -2637,16 +2668,6 @@
       // Background
       ctx.fillStyle = palette.bg;
       ctx.fillRect(0, 0, totalW, totalH);
-
-      // Subtle dot grid
-      ctx.fillStyle = palette.dotGrid;
-      for (let gx = 12; gx < totalW; gx += 22) {
-        for (let gy = headerH + 12; gy < headerH + viewH; gy += 22) {
-          ctx.beginPath();
-          ctx.arc(gx, gy, 1.1, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
 
       // Header
       ctx.fillStyle = palette.toolbarBg || palette.card;
@@ -2762,22 +2783,20 @@
           ctx.restore();
         }
 
-        // Count pill
-        const countLabel = String(edge.weight);
-        const pillW = Math.max(20, 11 + countLabel.length * 6.5);
-        const pillH = 17;
-        drawRoundedRect(ctx, geom.mid.x - pillW / 2, geom.mid.y - pillH / 2, pillW, pillH, 8.5);
-        ctx.fillStyle = isActive ? accent : palette.countBg;
-        ctx.fill();
-        ctx.strokeStyle = isActive ? accent : palette.border;
-        ctx.lineWidth = isActive ? 1.2 : 1;
-        ctx.stroke();
-
-        ctx.font = `700 10px ${fontStack}`;
-        ctx.fillStyle = isActive ? '#ffffff' : palette.fg;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(countLabel, geom.mid.x, geom.mid.y + 0.5);
+        const label = countLabels.get(edge.key);
+        if (label) {
+          drawRoundedRect(ctx, label.x - label.w / 2, label.y - label.h / 2, label.w, label.h, 8.5);
+          ctx.fillStyle = palette.countBg;
+          ctx.fill();
+          ctx.strokeStyle = isActive ? accent : palette.border;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.font = `700 10px ${fontStack}`;
+          ctx.fillStyle = palette.fg;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText(label.text, label.x, label.y + 3.6);
+        }
       }
 
       // Draw Nodes
@@ -2864,21 +2883,22 @@
         ctx.fillStyle = isKilled ? palette.muted : palette.fg;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(nameLabel, textX, -6);
+        const nameY = node.advanced ? -6 : 0;
+        ctx.fillText(nameLabel, textX, nameY);
 
         if (isKilled) {
           const nw = ctx.measureText(nameLabel).width;
           ctx.strokeStyle = palette.muted;
           ctx.lineWidth = 1.2;
           ctx.beginPath();
-          ctx.moveTo(textX, -6);
-          ctx.lineTo(textX + nw, -6);
+          ctx.moveTo(textX, nameY);
+          ctx.lineTo(textX + nw, nameY);
           ctx.stroke();
         }
 
         ctx.font = `500 10px ${fontStack}`;
         ctx.fillStyle = palette.muted;
-        ctx.fillText(shortModelLabel(node), textX, 9.5);
+        if (node.advanced) ctx.fillText(shortModelLabel(node), textX, 9.5);
 
         // @all N badge
         if (!expandAll && node.broadcastCount > 0) {
@@ -2911,7 +2931,7 @@
         const msg = frame.activeMessage;
         const fy = headerH + viewH;
         const recip = frame.activeRecipientNames.join(', ');
-        const caption = `#${msg.seq}  ${msg.agent} → ${recip}:  ${truncate(msg.text || '', 96)}`;
+        const caption = `#${msg.seq}  ${msg.agent} → ${recip}:  ${truncate(messageCaption(msg), 96)}`;
         ctx.fillStyle = palette.toolbarBg || palette.card;
         ctx.fillRect(0, fy, totalW, footerH);
         ctx.strokeStyle = palette.border;
@@ -2951,6 +2971,28 @@
      * ---------------------------------------------------------------------- */
 
     function bindEvents() {
+      refs.btnReplay.addEventListener('click', () => {
+        isLive = false;
+        renderFrame({ animatePacket: false });
+        refs.range.focus();
+      });
+      refs.btnMobileView.addEventListener('click', () => {
+        const graph = rootEl.dataset.mobileGraph !== 'true';
+        rootEl.dataset.mobileGraph = String(graph);
+        refs.btnMobileView.textContent = graph ? 'View handoffs' : 'View graph';
+      });
+      refs.handoffs.addEventListener('click', (ev) => {
+        const row = ev.target.closest('[data-handoff]');
+        if (row) opts.onSelectSeq?.(Number(row.dataset.handoff));
+      });
+      rootEl.addEventListener('keydown', (ev) => {
+        const menu = rootEl.querySelector('.csg-view-menu[open]');
+        if (menu && ev.key === 'Escape') {
+          ev.preventDefault();
+          menu.open = false;
+          menu.querySelector('summary').focus();
+        }
+      });
       refs.btnBack.addEventListener('click', () => stepBy(-1));
       refs.btnFwd.addEventListener('click', () => stepBy(1));
       refs.btnPlay.addEventListener('click', togglePlay);
@@ -3006,7 +3048,7 @@
       // Keyboard shortcuts when graph panel is focused (never hijack interactive buttons/inputs)
       rootEl.addEventListener('keydown', (ev) => {
         const tag = ev.target?.tagName || '';
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') {
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') {
           return;
         }
         if (ev.key === ' ') {
@@ -3178,6 +3220,7 @@
       if (opts.theme) explicitTheme = opts.theme;
 
       rootEl = buildShell();
+      handoffSignature = '';
       container.innerHTML = '';
       container.appendChild(rootEl);
       bindEvents();
@@ -3208,7 +3251,20 @@
       const latestSeq = nextTotal > 0 ? (nextMsgs[nextTotal - 1].seq || nextTotal) : 0;
 
       const switchedSwarm = Boolean(nextSwarmId && currentSwarmId && nextSwarmId !== currentSwarmId);
+      const switchedBlind = Boolean(snapshot?.blind) !== Boolean(currentSnapshot?.blind);
       currentSnapshot = snapshot || null;
+      if (switchedBlind || switchedSwarm) {
+        hideTooltip();
+        refs.tooltip.replaceChildren();
+        hoveredMember = null;
+        hoveredEdgeKey = null;
+        selectedMember = null;
+        pinnedPositions.clear();
+        lastPositions.clear();
+        activePackets = [];
+        activePulses = [];
+        refs.layerPackets.replaceChildren();
+      }
 
       if (switchedSwarm || (!currentSwarmId && nextSwarmId)) {
         currentSwarmId = nextSwarmId;
@@ -3262,10 +3318,8 @@
 
   const instance = createGraphInstance();
 
-  global.CrossSwarmGraph = {
-    mount: instance.mount,
-    update: instance.update,
-    setTheme: instance.setTheme,
-    destroy: instance.destroy,
-  };
-})(typeof window !== 'undefined' ? window : globalThis);
+  return { api: instance, computeLayout, placeEdgeCountLabels };
+})();
+
+globalThis.CrossSwarmGraph = api;
+export { computeLayout, placeEdgeCountLabels };

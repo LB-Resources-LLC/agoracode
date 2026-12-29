@@ -660,7 +660,11 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       if (sub === "bakeoff") {
         if (parts.length === 4) {
           if (method !== "GET") return sendMethodNotAllowed(res, ["GET"]);
-          return sendJson(res, 200, { report: engine.getBakeoffReport(swarmId, { anonymized: url.searchParams.get("anonymize") === "true" }) });
+          const options = { anonymized: url.searchParams.get("anonymize") === "true" };
+          const report = url.searchParams.get("board") === "true"
+            ? engine.getBakeoffBoardReport(swarmId, options)
+            : engine.getBakeoffReport(swarmId, options);
+          return sendJson(res, 200, { report });
         }
         if (parts.length === 5 && ["evaluate", "apply"].includes(parts[4])) {
           if (method !== "POST") return sendMethodNotAllowed(res, ["POST"]);

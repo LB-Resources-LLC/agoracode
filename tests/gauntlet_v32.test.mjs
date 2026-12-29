@@ -13,6 +13,7 @@ import { updateProviderConfig } from '../src/provider_config.mjs';
 import { limitAgyPrompt, runEvidenceCheck, runProviderTurn, subscriptionEnv, windowsArgumentLength } from '../src/runners.mjs';
 import { codexMcpArgs, resolveWorkerMcp, withClaudeMcpConfig } from '../src/worker_mcp.mjs';
 import { diffRepoState, gcWorktrees, isManagedWorktree, prepareWorkspace, readAttemptManifest, removeWorktree, saveAttemptManifest, snapshotRepoState } from '../src/worktrees.mjs';
+import { buildBlindIdentityMap } from '../ui/board-presentation.js';
 
 delete process.env.CROSS_SWARM_DEPTH;
 
@@ -603,6 +604,8 @@ test('MCP and HTTP expose profiles, lifecycle, lineage, blind apply, and targete
   assert.equal(snapshot.queue_length, 0);
   assert.equal(snapshot.bakeoff_report.candidates.length, 1);
   assert.equal(snapshot.bakeoff_report.candidates[0].patch, undefined);
+  const aliases = buildBlindIdentityMap(snapshot.state, snapshot.blind_aliases);
+  assert.equal(aliases.toBlind.get('candidate'), 'Candidate A');
   writeFileSync(path.join(swarm.members.candidate.cwd, 'added.txt'), 'Candidate work.\n');
   const { report: evaluated } = await call('xswarm_bakeoff', { action: 'evaluate', swarm_id: swarm.id });
   const [checked] = evaluated.candidates;
@@ -619,7 +622,15 @@ test('MCP and HTTP expose profiles, lifecycle, lineage, blind apply, and targete
   assert.equal(blind.candidates[0].patch_verified, true);
   assert.deepEqual(await request(`${route}/bakeoff/apply`, { attempt_id: checked.attempt_id, blind_token }, 400),
     { error: 'Supply one nonempty attempt_id or blind_token.' });
-  const applied = await request(`${route}/bakeoff/apply`, { blind_token });
+  git(repo, 'checkout', '-qb', 'review-destination');
+  const { report: boardReport } = await request(`${route}/bakeoff?anonymize=true&board=true`);
+  assert.equal(boardReport.checkout, 'review-destination');
+  assert.equal(boardReport.anonymized, true);
+  assert.equal(boardReport.candidates[0].candidate, aliases.toBlind.get('candidate'));
+  assert.equal(boardReport.candidates[0].blind_token, blind_token);
+  assert.match((await request(`${route}/bakeoff/apply`, { blind_token, expected_checkout: 'other-branch' }, 409)).error,
+    /checkout changed/);
+  const applied = await request(`${route}/bakeoff/apply`, { blind_token, expected_checkout: boardReport.checkout });
   assert.equal(applied.applied, true);
   assert.equal(JSON.stringify(applied).includes('attempt_id'), false);
   assert.equal(readFileSync(path.join(repo, 'added.txt'), 'utf8'), 'Candidate work.\n');

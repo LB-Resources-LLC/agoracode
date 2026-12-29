@@ -39,7 +39,7 @@ import {
   gcWorktrees, gitOutput, isGitRepo, prepareWorkspace, readAttemptManifest, removeWorktree,
   resolveBaseSha, rollbackWorktrees, saveAttemptManifest, snapshotRepoState,
 } from "./worktrees.mjs";
-import { bakeoffReport, blindToken, evaluateInReplay, evidenceFiles, normalizeEvidence, readAttemptPatch, verifyInReplay } from "./bakeoff.mjs";
+import { bakeoffBlindAliases, bakeoffReport, blindToken, evaluateInReplay, evidenceFiles, normalizeEvidence, readAttemptPatch, verifyInReplay } from "./bakeoff.mjs";
 import { withSwarmLock, withSwarmLockSync } from "./swarm_lock.mjs";
 import { listWorkerMcpProfiles, resolveWorkerMcp } from "./worker_mcp.mjs";
 
@@ -860,8 +860,13 @@ export class SwarmEngine extends EventEmitter {
     const providerTotals = computeProviderTotals(state);
     const provider_alerts = (state.alerts || []).filter((a) => !a.acknowledged);
     let bakeoff_report = null;
+    let blind_aliases = null;
     if (state.bakeoff) {
-      try { bakeoff_report = this.getBakeoffReport(swarmId, { summary: true, anonymized: state.phase === "sealed" }); } catch { /* Report is unavailable. */ }
+      try {
+        const manifest = this._bakeoffManifest(swarmId);
+        blind_aliases = bakeoffBlindAliases(manifest);
+        bakeoff_report = bakeoffReport(this.homeDir, manifest, { summary: true, anonymized: state.phase === "sealed" });
+      } catch { /* Report is unavailable. */ }
     }
     const cursor = typeof board.cursor === "number"
       ? board.cursor
@@ -874,6 +879,7 @@ export class SwarmEngine extends EventEmitter {
       idle: this._isSwarmIdle(swarmId),
       queue_length: (this._queues.get(swarmId) || []).length,
       bakeoff_report,
+      ...(blind_aliases && { blind_aliases }),
       head: board.head,
       cursor,
       has_more: Boolean(board.has_more),
@@ -1289,11 +1295,22 @@ export class SwarmEngine extends EventEmitter {
     return bakeoffReport(this.homeDir, this._bakeoffManifest(swarmId), options);
   }
 
+  getBakeoffBoardReport(swarmId, options) {
+    const manifest = this._bakeoffManifest(swarmId);
+    return {
+      ...bakeoffReport(this.homeDir, manifest, options),
+      checkout: gitOutput(manifest.bakeoff.repo_cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+    };
+  }
+
   async applyBakeoffWinner(swarmId, selector) {
-    const { attempt_id, blind_token } = typeof selector === "string" ? { attempt_id: selector } : selector ?? {};
+    const { attempt_id, blind_token, expected_checkout } = typeof selector === "string" ? { attempt_id: selector } : selector ?? {};
     if ((attempt_id !== undefined && blind_token !== undefined) ||
         typeof (attempt_id ?? blind_token) !== "string" || !(attempt_id ?? blind_token).trim()) {
       throw new EngineError("Supply one nonempty attempt_id or blind_token.");
+    }
+    if (expected_checkout !== undefined && (typeof expected_checkout !== "string" || !expected_checkout)) {
+      throw new EngineError("Expected checkout must be a nonempty string.");
     }
     return this._withIdleBakeoff(swarmId, async (manifest) => {
       const { bakeoff, attempts } = manifest;
@@ -1304,9 +1321,13 @@ export class SwarmEngine extends EventEmitter {
         throw new EngineError("Applying requires a passing candidate and clean tripwire.", 409);
       }
       const assertClean = () => {
+        if (expected_checkout !== undefined &&
+            gitOutput(bakeoff.repo_cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).trim() !== expected_checkout) {
+          throw new EngineError("The current checkout changed. Review the destination before applying.", 409);
+        }
         const repo = snapshotRepoState(bakeoff.repo_cwd);
         if (repo.status || repo.head !== bakeoff.base_sha) {
-          throw new EngineError("The main checkout must be clean at the pinned base before applying.", 409);
+          throw new EngineError("The current checkout must be clean at the pinned base before applying.", 409);
         }
       };
       assertClean();

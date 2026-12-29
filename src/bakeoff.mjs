@@ -226,16 +226,28 @@ export function blindToken(swarmId, attempt) {
   return attempt.blind_token || `blind_${digest(`${swarmId}:${attempt.attempt_id}`).slice(0, 32)}`;
 }
 
+export function bakeoffBlindAliases(manifest) {
+  const { swarm_id, bakeoff, attempts } = manifest;
+  const ranks = new Map((bakeoff.blind_order ?? []).map((id, index) => [id, index]));
+  return attempts.map((attempt) => ({
+    member: attempt.member,
+    rank: ranks.get(attempt.attempt_id),
+    blind_token: blindToken(swarm_id, attempt),
+  })).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.blind_token.localeCompare(b.blind_token))
+    .map(({ member, blind_token }, index) => ({
+      member,
+      blind_token,
+      candidate: `Candidate ${index < 26 ? String.fromCharCode(65 + index) : index + 1}`,
+    }));
+}
+
 export function bakeoffReport(homeDir, manifest, { anonymized = false, summary = false } = {}) {
   const { swarm_id, bakeoff, attempts } = manifest;
-  const byId = new Map(attempts.map((attempt) => [attempt.attempt_id, attempt]));
-  const ordered = anonymized ? [...attempts].sort((a, b) => {
-    if (Array.isArray(bakeoff.blind_order) && bakeoff.blind_order.length === byId.size) {
-      return bakeoff.blind_order.indexOf(a.attempt_id) - bakeoff.blind_order.indexOf(b.attempt_id);
-    }
-    return blindToken(swarm_id, a).localeCompare(blindToken(swarm_id, b));
-  }) : attempts;
-  const candidates = ordered.map((attempt, index) => {
+  const aliases = bakeoffBlindAliases(manifest);
+  const byMember = new Map(attempts.map((attempt) => [attempt.member, attempt]));
+  const aliasByMember = new Map(aliases.map((alias) => [alias.member, alias]));
+  const ordered = anonymized ? aliases.map(({ member }) => byMember.get(member)) : attempts;
+  const candidates = ordered.map((attempt) => {
     const { check_result: check, attempt_id, member, cleaned_up_at } = attempt;
     const safeCheck = check && {
       verdict: check.verdict, exit_code: check.exit_code, wall_ms: check.wall_ms,
@@ -247,17 +259,17 @@ export function bakeoffReport(homeDir, manifest, { anonymized = false, summary =
       try { patch = readAttemptPatch(homeDir, swarm_id, attempt); } catch { /* A missing or changed archive is unverified. */ }
     }
     return {
-      ...(anonymized ? { candidate: `Candidate ${index < 26 ? String.fromCharCode(65 + index) : index + 1}` }
-        : { member, attempt_id, cleaned_up_at, lineage: attempt.lineage ?? null }),
+      candidate: aliasByMember.get(member).candidate,
+      ...(!anonymized && { member, attempt_id, cleaned_up_at, lineage: attempt.lineage ?? null }),
       blind_token: blindToken(swarm_id, attempt),
       mixed_model: attempt.mixed_model === true,
       diff_stat: check?.diff_stat ?? '',
       check_result: anonymized || summary ? safeCheck : check,
-      patch_verified: Boolean(check?.patch_hash && (summary || patch)),
+      patch_verified: Boolean(check?.verdict !== 'rejected_test_tamper' && check?.patch_hash && (summary || patch)),
       ...(!summary && { patch: patch?.toString('utf8') ?? null }),
     };
   });
-  return { swarm_id, base_sha: bakeoff.base_sha, tripwire_clean: bakeoff.tripwire_clean === true,
+  return { swarm_id, anonymized, base_sha: bakeoff.base_sha, tripwire_clean: bakeoff.tripwire_clean === true,
     warning: bakeoff.evidence?.frozenTestPaths?.length ? null : 'No frozen test paths were specified. Freeze independent test files before evaluating.',
     applied: anonymized ? Boolean(bakeoff.applied_attempt_id) : bakeoff.applied_attempt_id ?? null, candidates };
 }
