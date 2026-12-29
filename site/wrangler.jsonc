@@ -1,0 +1,14 @@
+{
+  "name": "agoracode",
+  "compatibility_date": "2026-12-28",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./public"
+  },
+  "routes": [
+    { "pattern": "agoracode.dev", "custom_domain": true },
+    { "pattern": "www.agoracode.dev", "custom_domain": true }
+  ]
+}
