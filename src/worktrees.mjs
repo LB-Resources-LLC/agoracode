@@ -1,16 +1,22 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defaultHome, renameWithRetry, safePathSegment } from './board.mjs';
+import { executable } from './executables.mjs';
+import { withSwarmLockSync } from './swarm_lock.mjs';
+
+const GIT_EXECUTABLE = executable('git');
 
 function gitEnvironment() {
-  const redirected = /^GIT_(?:DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE)$/i;
+  const redirected = /^GIT_(?:DIR$|COMMON_DIR$|WORK_TREE$|INDEX_FILE$|OBJECT_DIRECTORY$|ALTERNATE_OBJECT_DIRECTORIES$|NAMESPACE$|CONFIG(?:$|_COUNT$|_PARAMETERS$|_KEY_\d+$|_VALUE_\d+$))/i;
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => !redirected.test(key)));
 }
 
 function git(cwd, args, options = {}) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000,
+  if (!GIT_EXECUTABLE) return { error: new Error('Git was not found in absolute PATH directories.') };
+  return spawnSync(GIT_EXECUTABLE, ['-c', 'core.fsmonitor=', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000,
     maxBuffer: 32 * 1024 * 1024, env: gitEnvironment(), ...options });
 }
 
@@ -60,14 +66,28 @@ export function resolveBaseSha(cwd, ref = 'HEAD') {
 }
 
 function isRegisteredDetachedWorktree(cwd, target) {
+  // Consult the repository registry before using the candidate as a Git cwd.
   const result = git(cwd, ['worktree', 'list', '--porcelain', '-z']);
   if (result.status !== 0) return false;
-  return result.stdout.split('\0\0').some((record) => {
+  const registered = result.stdout.split('\0\0').some((record) => {
     const [location, ...fields] = record.split('\0');
     if (!location.startsWith('worktree ') || !fields.includes('detached')) return false;
-    const registered = location.slice('worktree '.length);
-    return path.relative(registered, target) === '';
+    return path.relative(location.slice('worktree '.length), target) === '';
   });
+  if (!registered) return false;
+
+  const marker = path.join(target, '.git');
+  if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) return false;
+  const contents = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(readFileSync(marker, 'utf8'));
+  if (!contents) return false;
+  const common = realpathSync.native(gitOutput(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
+  const registry = path.join(common, 'worktrees');
+  const gitdir = path.resolve(target, contents[1]);
+  if (path.relative(registry, path.dirname(gitdir)) || !lstatSync(gitdir, { throwIfNoEntry: false })?.isDirectory() ||
+      path.relative(gitdir, realpathSync.native(gitdir))) return false;
+  const backlink = path.join(gitdir, 'gitdir');
+  return Boolean(lstatSync(backlink, { throwIfNoEntry: false })?.isFile() &&
+    !path.relative(marker, path.resolve(gitdir, readFileSync(backlink, 'utf8').trim())));
 }
 
 export function attemptDirectory(homeDir, swarmId, create = false) {
@@ -106,7 +126,7 @@ export function saveAttemptManifest(homeDir, manifest) {
 }
 
 export function prepareWorkspace({ cwd, swarmId, memberName, isolation = 'inherit', homeDir = defaultHome(),
-  baseSha, freshPath = false, failClosed = false }) {
+  baseSha, freshPath = false, failClosed = false, onCreated }) {
   const inherited = { cwd, worktree: null, branch: null, fallbackReason: null, base_sha: null };
   if (isolation !== 'worktree') {
     if (failClosed) throw new Error('An isolated Git worktree is required');
@@ -127,10 +147,12 @@ export function prepareWorkspace({ cwd, swarmId, memberName, isolation = 'inheri
   }
 
   const swarmDirectory = attemptDirectory(homeDir, swarmId, true);
+  return withSwarmLockSync(homeDir, swarmId, () => {
   const attemptId = randomUUID();
   const target = path.join(swarmDirectory, freshPath ? `${member}-${attemptId}` : member);
   const manifest = readAttemptManifest(homeDir, swarmId);
-  if (exists(target)) {
+  const created = !exists(target);
+  if (!created) {
     if (failClosed || freshPath) throw new Error(`Worktree path already exists: ${target}`);
     const resolved = canonicalDirectory(target, swarmDirectory);
     if (!isRegisteredDetachedWorktree(cwd, resolved)) throw new Error(`Worktree path already exists: ${target}`);
@@ -144,17 +166,32 @@ export function prepareWorkspace({ cwd, swarmId, memberName, isolation = 'inheri
   }
 
   const attempt = {
-    attempt_id: attemptId, member, repo_cwd: cwd, path: target, base_sha: resolvedBase,
+    attempt_id: attemptId, blind_token: `blind_${randomUUID()}`, member, repo_cwd: cwd, path: target, base_sha: resolvedBase,
     created_at: new Date().toISOString(), patch_path: null, check_result: null, cleaned_up_at: null,
   };
   manifest.attempts.push(attempt);
   try {
     saveAttemptManifest(homeDir, manifest);
   } catch (error) {
-    if (freshPath) removeWorktree({ repoCwd: cwd, worktree: target, homeDir });
+    if (created) removeWorktree({ repoCwd: cwd, worktree: target, homeDir });
     throw error;
   }
+  if (created) onCreated?.(attempt);
   return { ...inherited, cwd: target, worktree: target, base_sha: resolvedBase, attempt_id: attemptId };
+  });
+}
+
+export function rollbackWorktrees(homeDir, swarmId, attempts) {
+  if (!attempts.length) return;
+  withSwarmLockSync(homeDir, swarmId, () => {
+    const manifest = readAttemptManifest(homeDir, swarmId);
+    for (const attempt of attempts) {
+      if (removeWorktree({ repoCwd: attempt.repo_cwd, worktree: attempt.path, homeDir, force: true })) {
+        manifest.attempts = manifest.attempts.filter(({ attempt_id }) => attempt_id !== attempt.attempt_id);
+      }
+    }
+    saveAttemptManifest(homeDir, manifest);
+  });
 }
 
 export function isManagedWorktree({ repoCwd, worktree, homeDir = defaultHome() }) {
@@ -190,48 +227,73 @@ export function diffRepoState(repoRoot, snapshot) {
   return { clean: current.head === snapshot.head && current.status === snapshot.status, ...current };
 }
 
-export function captureWorktreePatch(homeDir, swarmId, attempt, { cleanup = false, write = true } = {}) {
-  const { repo_cwd: repoCwd, path: worktree, base_sha: base } = attempt;
-  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base) || !isManagedWorktree({ repoCwd, worktree, homeDir })) {
-    throw new Error('Cannot archive an unregistered or redirected attempt worktree');
-  }
+export function patchArchivePath(homeDir, swarmId, attemptId, { cleanup = false, create = false } = {}) {
   const directory = attemptDirectory(homeDir, swarmId);
-  if (!strictlyInside(directory, worktree)) throw new Error('Attempt worktree belongs to a different swarm');
-  const patchesPath = path.join(directory, 'patches');
-  mkdirSync(patchesPath, { recursive: true });
-  const patches = canonicalDirectory(patchesPath, directory);
-  const id = safePathSegment(attempt.attempt_id, 'attempt ID');
-  const temporary = path.join(patches, `.index-${randomUUID()}`);
+  const patches = path.join(directory, 'patches');
+  if (create) mkdirSync(patches, { recursive: true });
+  return path.join(canonicalDirectory(patches, directory), `${safePathSegment(attemptId, 'attempt ID')}${cleanup ? '.gc' : ''}.patch`);
+}
+
+export function worktreeDiff(repoCwd, worktree, base, indexDirectory, { checkIgnored = false } = {}) {
+  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base) || !isRegisteredDetachedWorktree(repoCwd, worktree)) {
+    throw new Error('Cannot inspect an unregistered or redirected worktree');
+  }
+  const temporary = path.join(indexDirectory, `.index-${randomUUID()}`);
   const options = { env: { ...gitEnvironment(), GIT_INDEX_FILE: temporary } };
   const ignoreConfig = ['-c', 'core.excludesFile='];
   const diff = ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-renames', base];
   try {
     gitOutput(worktree, ['read-tree', base], options);
-    // Check for ignored content when archiving, not when comparing the patch after evidence runs.
-    const hasIgnoredFiles = write && Boolean(gitOutput(worktree, [
+    const hasIgnoredFiles = checkIgnored && Boolean(gitOutput(worktree, [
       ...ignoreConfig, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory', '-z',
     ], options));
     gitOutput(worktree, [...ignoreConfig, '-c', 'core.ignoreCase=false', 'add', '-A', '--', '.'], options);
     const patch = gitOutput(worktree, [...diff, '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/'], { ...options, encoding: 'buffer' });
     const diffStat = gitOutput(worktree, [...diff, '--stat'], options).trim();
     const paths = gitOutput(worktree, [...diff, '--name-only', '-z'], options).split('\0').filter(Boolean);
-    const filename = path.join(patches, `${id}${cleanup ? '.gc' : ''}.patch`);
-    if (write) {
-      const output = `${filename}.${randomUUID()}.tmp`;
-      try {
-        writeFileSync(output, patch, { mode: 0o600, flag: 'wx' });
-        renameWithRetry(output, filename);
-      } finally {
-        if (exists(output)) rmSync(output);
-      }
-    }
-    return { patch_path: filename, diff_stat: diffStat, paths, patch, hasIgnoredFiles };
+    return { patch, diff_stat: diffStat, paths, hasIgnoredFiles };
   } finally {
     for (const file of [temporary, `${temporary}.lock`]) if (exists(file)) rmSync(file);
   }
 }
 
-export function gcWorktrees(homeDir, { swarmId, force = false, protectedSwarms = new Set() } = {}) {
+export function captureWorktreePatch(homeDir, swarmId, attempt, { cleanup = false } = {}) {
+  const { repo_cwd: repoCwd, path: worktree, base_sha: base } = attempt;
+  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base) || !isManagedWorktree({ repoCwd, worktree, homeDir })) {
+    throw new Error('Cannot archive an unregistered or redirected attempt worktree');
+  }
+  const directory = attemptDirectory(homeDir, swarmId);
+  if (!strictlyInside(directory, worktree)) throw new Error('Attempt worktree belongs to a different swarm');
+  const filename = patchArchivePath(homeDir, swarmId, attempt.attempt_id, { cleanup, create: true });
+  const artifact = worktreeDiff(repoCwd, worktree, base, path.dirname(filename), { checkIgnored: true });
+  const output = `${filename}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(output, artifact.patch, { mode: 0o600, flag: 'wx' });
+    renameWithRetry(output, filename);
+  } finally {
+    if (exists(output)) rmSync(output);
+  }
+  return { patch_path: filename, ...artifact };
+}
+
+export async function withReplayWorktree(repoCwd, base, run) {
+  const directory = mkdtempSync(path.join(tmpdir(), 'agoracode-evidence-'));
+  const worktree = path.join(realpathSync.native(directory), 'checkout');
+  try {
+    gitOutput(repoCwd, ['worktree', 'add', '--detach', '--', worktree, base]);
+    if (!isRegisteredDetachedWorktree(repoCwd, worktree)) throw new Error('Cannot verify replay worktree registration');
+    return await run(worktree, path.dirname(worktree));
+  } finally {
+    // Git removes the registry entry even if a check made the replay checkout dirty.
+    const removed = git(repoCwd, ['worktree', 'remove', '--force', '--', worktree]);
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+    if (removed.status !== 0 && removed.stderr && !removed.stderr.includes('is not a working tree')) {
+      throw new Error('Could not unregister the evidence replay worktree.');
+    }
+  }
+}
+
+export function gcWorktrees(homeDir, { swarmId, force = false, isProtected = () => false } = {}) {
   if (typeof force !== 'boolean') throw new Error('force must be a boolean');
   let ids;
   try {
@@ -243,38 +305,54 @@ export function gcWorktrees(homeDir, { swarmId, force = false, protectedSwarms =
   }
   const results = [];
   for (const id of ids) {
-    let manifest;
     try {
-      manifest = readAttemptManifest(homeDir, id);
+      withSwarmLockSync(homeDir, safePathSegment(id), () => {
+        const manifest = readAttemptManifest(homeDir, id);
+        const protectedBakeoff = manifest.bakeoff && !manifest.bakeoff.applied_attempt_id && !(swarmId === id && force);
+        for (const attempt of manifest.attempts.filter((entry) => !entry.cleaned_up_at)) {
+          const result = { swarm_id: id, attempt_id: attempt.attempt_id, removed: false };
+          results.push(result);
+          if (isProtected(id) || protectedBakeoff) {
+            result.reason = protectedBakeoff ? 'Bake-off is unapplied. Target this swarm with force to collect it.' : 'Swarm is active or can still resume';
+            continue;
+          }
+          try {
+            const directory = attemptDirectory(homeDir, id);
+            if (typeof attempt.path !== 'string' || !path.isAbsolute(attempt.path) || !strictlyInside(directory, attempt.path)) {
+              throw new Error('Attempt worktree belongs to a different swarm');
+            }
+            if (!exists(attempt.path) && force) {
+              attempt.cleaned_up_at = new Date().toISOString();
+              saveAttemptManifest(homeDir, manifest);
+              result.reason = 'Worktree was already absent';
+              continue;
+            }
+            const artifact = captureWorktreePatch(homeDir, id, attempt, { cleanup: true });
+            attempt.cleanup_patch_path = artifact.patch_path;
+            saveAttemptManifest(homeDir, manifest);
+            if (artifact.hasIgnoredFiles && !force) {
+              result.reason = 'Ignored files are outside the archive; the worktree was retained';
+              continue;
+            }
+            result.removed = removeWorktree({ repoCwd: attempt.repo_cwd, worktree: attempt.path, homeDir, force });
+            if (result.removed) {
+              attempt.cleaned_up_at = new Date().toISOString();
+              saveAttemptManifest(homeDir, manifest);
+            } else result.reason = 'Git retained the worktree';
+          } catch (error) {
+            result.reason = error.message;
+          }
+        }
+      });
     } catch (error) {
       if (swarmId) throw error;
       results.push({ swarm_id: id, attempt_id: null, removed: false, reason: error.message });
-      continue;
-    }
-    for (const attempt of manifest.attempts.filter((entry) => !entry.cleaned_up_at)) {
-      const result = { swarm_id: id, attempt_id: attempt.attempt_id, removed: false };
-      results.push(result);
-      if (protectedSwarms.has(id)) {
-        result.reason = 'Swarm is active or can still resume';
-        continue;
-      }
-      try {
-        const artifact = captureWorktreePatch(homeDir, id, attempt, { cleanup: true });
-        attempt.cleanup_patch_path = artifact.patch_path;
-        saveAttemptManifest(homeDir, manifest);
-        if (artifact.hasIgnoredFiles && !force) {
-          result.reason = 'Ignored files are outside the archive; the worktree was retained';
-          continue;
-        }
-        result.removed = removeWorktree({ repoCwd: attempt.repo_cwd, worktree: attempt.path, homeDir, force });
-        if (result.removed) {
-          attempt.cleaned_up_at = new Date().toISOString();
-          saveAttemptManifest(homeDir, manifest);
-        } else result.reason = 'Git retained the worktree';
-      } catch (error) {
-        result.reason = error.message;
-      }
     }
   }
   return results;
+}
+
+export function worktreeCleanupReport(results) {
+  const removed = results.filter((row) => row.removed).length;
+  return { results, summary: { total: results.length, removed, retained: results.length - removed } };
 }

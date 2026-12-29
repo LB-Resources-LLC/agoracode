@@ -30,6 +30,16 @@ function readProfiles(homeDir) {
   }
 }
 
+export function listWorkerMcpProfiles(homeDir) {
+  try {
+    return Object.entries(readProfiles(homeDir))
+      .filter(([id, profile]) => PROFILE_ID.test(id) && profile && typeof profile === 'object')
+      .map(([id, profile]) => ({ id, read_safe: profile.read_safe === true }));
+  } catch {
+    return [];
+  }
+}
+
 export function resolveWorkerMcp({ allowMcp = [], homeDir, mode, provider, source = process.env }) {
   if (!Array.isArray(allowMcp) || allowMcp.some((id) => typeof id !== 'string' || !PROFILE_ID.test(id))) {
     throw new Error('allow_mcp must be an array of named profile IDs.');
@@ -105,9 +115,9 @@ export function codexMcpArgs(servers, { windowsSandbox = readCodexWindowsSandbox
 }
 
 export function claudeAllowedTools(mode, servers) {
-  if (mode !== 'write') return [];
-  const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', ...Object.keys(servers).map((id) => `mcp__${id}__*`)];
-  return ['--allowedTools', tools.join(',')];
+  const mcpTools = Object.keys(servers).map((id) => `mcp__${id}__*`);
+  const tools = mode === 'write' ? ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', ...mcpTools] : mcpTools;
+  return tools.length ? ['--allowedTools', tools.join(',')] : [];
 }
 
 export async function withClaudeMcpConfig(mode, servers, run) {

@@ -17,6 +17,8 @@ import { readProviderConfig, updateProviderConfig } from '../src/provider_config
 import { createServer } from '../src/server.mjs';
 import { SwarmEngine } from '../src/swarm_engine.mjs';
 
+delete process.env.CROSS_SWARM_DEPTH;
+
 async function runServer(t, server) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

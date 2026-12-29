@@ -45,24 +45,27 @@ Exports:
   - Case-insensitive word-boundary `@name`, `@all`, `@#channel`, plus bracket tags (`[done]`, `[checkpoint]`, `[stall]`, `[pass_clean]`, `[blocked]`).
 - `SwarmStore`:
   - `constructor(homeDir = defaultHome())`
-  - `listSwarms() -> Array<{ id, title, status, pattern, cwd, member_count, post_count, created_at, updated_at }>` (sorted newest `updated_at` first)
+  - `listSwarms() -> Array<{ id, title, status, pattern, phase, bakeoff, idle, cwd, member_count, post_count, alert_count, created_at, updated_at }>` (sorted newest `updated_at` first)
   - `createSwarm({ id?, title, goal?, pattern?, cwd, max_rounds?, max_concurrent?, threads?, members? }) -> state`
   - `loadMembers(swarmId) -> state | null`
   - `saveMembers(swarmId, state) -> void` (atomic write via `.tmp` + rename)
-  - `appendMessage(swarmId, { agent, text, channel = "main", tags? }) -> message` (assigns monotonic `seq`, computes `mentions`/`all`/`channel_mentions`, persists to `board.jsonl`, updates `updated_at` & member `posts` count)
+  - `appendMessage(swarmId, { agent, text, channel = "main", tags? }) -> message` (per-swarm on-disk lockfile serializing cross-process `seq` assignment and idempotency checks, computes `mentions`/`all`/`channel_mentions`, persists to `board.jsonl`, updates `updated_at` & member `posts` count)
   - `readBoard(swarmId, { since = 0, channel = null, limit = 500 } = {}) -> { head: number, messages: Array }`
   - `appendEvent(swarmId, event) -> event` (appends to `events.jsonl`)
   - `readEvents(swarmId, { limit = 200 } = {}) -> Array`
   - `computeGraph(state, messages) -> { nodes: Array, edges: Array<{ from, to, count, direct, viaAll }> }`
   - `computeProviderTotals(state) -> Record<string, { provider, members, turns, input, cache_read, output, non_cached, wall_ms }>`
 
-## Module 2 — `src/worktrees.mjs` (Owned by Worker 1: Sol)
+## Module 2 — `src/worktrees.mjs` & `src/bakeoff.mjs`
 Exports:
+- Resolves `git` once to an absolute path from absolute `PATH` directories (never CWD) and passes `-c core.fsmonitor= -c core.hooksPath=` when operating in candidate worktrees after verifying `.git` points to the registered gitdir.
 - `isGitRepo(cwd: string) -> boolean`
 - `prepareWorkspace({ cwd, swarmId, memberName, isolation, baseSha, freshPath, failClosed })` returns the resolved base SHA and, for detached worktrees, an attempt ID. Bake-offs require a fresh worktree for each contestant at the clean main checkout's HEAD.
-- The per-swarm manifest under `<HOME>/worktrees/<swarmId>/` records attempts, patch paths, evidence, and cleanup timestamps. GC persists the cleanup archive before asking Git to remove an attempt.
-- Patch capture ignores the user's Git excludes file so that it includes files excluded only by that file. Evaluation checks for repository-ignored content before launching evidence and compares the candidate patch after the checks. GC retains ignored content unless the operator explicitly uses `--force`, which discards it after the archive is saved.
-- `removeWorktree({ repoCwd, worktree, force })` requires an absolute, registered, detached worktree under the managed root. Force permits dirty removal after the GC archive step and preserves the same path checks.
+- Per-swarm lockfile (`wx` with PID/timestamp stale-lock reclaim) serializes `evaluateBakeoff`, `applyBakeoffWinner`, and `gcWorktrees`.
+- **Clean-room replay (`src/bakeoff.mjs`):** `evaluateBakeoff` and `applyBakeoffWinner` extract a fresh detached worktree at `base_sha` in a random OS `tmpdir()` outside `worktrees/`, apply the candidate's captured patch bytes, restore frozen test files (plus auto-frozen standard test-runner configs when present) from `base_sha`, run `check_command` and/or `adversarial_command` under a minimal allowlisted environment with a rolling tail output buffer, verify patch digests fresh from bytes, and remove the temp replay tree in `finally`.
+- Blind reports emit opaque per-attempt `blind_token` identifiers (hiding `attempt_id`, member names, and worktree paths) while preserving `mixed_model` flags; `applyBakeoffWinner` accepts either `attempt_id` or `blind_token`.
+- Unevaluated/unapplied Bake-Offs are protected from plain `gcWorktrees()` unless explicitly targeted with `swarm_id` + `force: true`.
+- `removeWorktree({ repoCwd, worktree, force })` requires an absolute, registered, detached worktree under the managed root. Force permits dirty removal after the GC archive step and marks manually deleted/pruned worktrees `cleaned_up_at`.
 
 ## Module 3 — `src/runners.mjs` (Owned by Worker 1: Sol)
 Pluggable provider adapter registry (subscription-only; strips API key env vars `OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTIGRAVITY_API_KEY`).
@@ -78,7 +81,7 @@ Exports:
   - Live `onActivity({ kind, summary })` callback fired as JSONL / `stream-json` events arrive!
   - Uses verified flags:
     - `codex` takes the prompt on stdin. It selects the worker's sandbox mode, skips user configuration, disables apps and plugins, and passes allowlisted MCP server options with `-c`.
-    - `claude` takes the prompt on stdin. It selects `acceptEdits` or `plan`, loads a temporary strict MCP config, and adds approved MCP tool patterns to the write-mode tool list. The runner removes the temp config even on failure.
+    - `claude` takes the prompt on stdin. It selects `acceptEdits` or `plan`, loads a temporary strict MCP config, and passes `--allowedTools` for approved `mcp__<id>__*` profiles in both write mode and read mode (for `read_safe: true` profiles). The runner removes the temp config even on failure.
     - `agy`: `<agy.exe> --model <model> --mode accept-edits|plan --output-format stream-json [--resume <sessionId>] -p <prompt>` (cwd set via `spawn` options).
     - `mock`: simulates realistic multi-step tool activity (`Reading spec`, `Editing module`, `Running tests`), emits `onActivity`, returns realistic `@mention` replies (including Maker <-> Breaker ping-pong and `[done]`).
   - Supports cancellation via `AbortSignal` (`signal`) cleanly terminating the child process tree on Windows.
@@ -101,37 +104,47 @@ Exports:
     - The engine checks `budget_tokens` after each turn using reported non-cached input and output. Turns already in flight may take usage past the threshold.
     - Emits `"update"` SSE events (`{ swarmId, type, payload }`) on every post, member status change, live activity tick, and token update!
 
-## Module 5 — `src/server.mjs`, `src/mcp_server.mjs`, `src/cli.mjs` (Owned by Worker 2: Neon)
-- `src/server.mjs` (HTTP + SSE server, binds `127.0.0.1` only):
+## Module 5 — `src/server.mjs`, `src/mcp_server.mjs`, `src/cli.mjs`
+- `src/server.mjs` (HTTP + SSE server, binds `127.0.0.1` only; writes `daemon.json` atomically via temp file + rename):
   - `GET /` and static assets from `ui/` (`index.html`, `styles.css`, `app.js`, `graph.js`)
-  - `GET /api/meta` -> `{ providers, catalog, patterns, homeDir }`
-  - `GET /api/swarms` -> `{ swarms: [...] }`
-  - `POST /api/swarms` -> create swarm (body: `{ title, goal, cwd, pattern, task, members, max_rounds, max_concurrent, auto_start }`) -> `201 { swarm }`
-  - `POST /api/swarms/demo` -> creates & runs a live simulated `mock` cross-model Maker ↔ Breaker demo swarm so the user can watch the UI in action immediately -> `201 { swarm }`
-  - `GET /api/swarms/:id` -> `{ state, messages, graph, events, providerTotals }`
-  - `GET /api/swarms/:id/stream` -> `text/event-stream` SSE pushing live `snapshot`, `message`, `activity`, `member`, `status` events!
-  - `POST /api/swarms/:id/messages` -> `{ agent = "coordinator", text, channel = "main" }` -> `{ message }`
-  - `POST /api/swarms/:id/members` -> add member -> `{ member }`
-  - `PATCH /api/swarms/:id/members/:name` -> `{ action: "kill"|"stop"|"switch_model", provider?, model?, effort? }` -> `{ member }`
-  - `POST /api/swarms/:id/control` -> `{ action: "pause"|"resume"|"title", title? }` -> `{ state }`
+  - `GET /api/health` -> `{ ok, pid, uptime_s, home_hash?, proof? }`
+  - `GET /api/meta` -> `{ providers (with per-provider capabilities), catalog, patterns, homeDir, active_alerts, worker_mcp_profiles }`
+  - `GET /api/providers` & `GET /api/custom-providers` -> `{ providers (with capabilities), catalog, configured, config_error, worker_mcp_profiles }`
+  - `POST /api/custom-providers`, `PUT/DELETE /api/custom-providers/:id`, `POST /api/custom-providers/:id/test`
+  - `GET /api/swarms` -> `{ swarms: [{ id, title, status, pattern, phase, bakeoff, idle, ... }], provider_alerts }`
+  - `POST /api/swarms` -> create standard or sealed (`sealed: true`) swarm -> `201 { swarm }`
+  - `POST /api/bakeoffs` -> create isolated Worktree Bake-Off (`{ title, goal, cwd, initial_brief, members, check_command, adversarial_command, frozen_test_paths, timeout_ms, max_rounds, max_concurrent, budget_tokens, compact_packets, auto_start }`, defaults `failover_policy: "pause"`) -> `201 { swarm }`
+  - `POST /api/swarms/demo` -> creates & runs a live simulated `mock` cross-model Maker ↔ Breaker demo swarm -> `201 { swarm }`
+  - `GET /api/swarms/:id` -> `{ state, messages, idle, queue_length, bakeoff_report, head, cursor, has_more, graph, events, providerTotals, provider_alerts }`
+  - `GET /api/swarms/:id/stream` -> `text/event-stream` SSE pushing live `snapshot`, `message`, `activity`, `member`, `status`, and `alert` events
+  - `GET /api/swarms/:id/wait` -> long-poll wait with `detail=delta|compact|full`
+  - `POST /api/swarms/:id/messages` -> `{ agent = "coordinator", text, channel = "main", idempotency_key? }` -> `201 { message }`
+  - `POST /api/swarms/:id/members` -> add member (including optional `allow_mcp` for Claude/Codex) -> `201 { member }`
+  - `PATCH /api/swarms/:id/members/:name` -> `{ action: "kill"|"stop"|"retry"|"switch_model", provider?, model?, effort? }` -> `{ member }`
+  - `POST /api/swarms/:id/control` -> `{ action: "pause"|"resume"|"title"|"extend_rounds"|"ack_alert"|"complete", ... }` -> `{ state }`
+  - `POST /api/swarms/:id/reveal` -> `{ caller?: string }` unseals peer posts, records caller on `swarm_revealed`, drains queue -> `{ swarm }`
+  - `POST /api/swarms/:id/bakeoff/evaluate` -> runs clean-room replay evaluation -> `{ report }`
+  - `GET /api/swarms/:id/bakeoff?anonymize=true|false` -> returns `{ report }` (with opaque `blind_token` when anonymized, plus `lineage`, `mixed_model`, `check_result`, `patch_verified`, `patch`, `diff_stat`)
+  - `POST /api/swarms/:id/bakeoff/apply` -> accepts `{ attempt_id }` or `{ blind_token }`, runs clean-room replay verification before `git apply --3way` -> `{ applied, report }`
+  - `POST /api/gc` -> `{ swarm_id?: string, force?: boolean }` archives and reclaims managed detached worktrees -> `{ results, summary }`
   - `GET /api/swarms/:id/raw` -> `{ members, board, events }`
 - `src/mcp_server.mjs`:
-  - Zero-dependency stdio JSON-RPC 2.0 MCP server exposing: `xswarm_list`, `xswarm_create`, `xswarm_post`, `xswarm_read`, `xswarm_wait`, `xswarm_add_member`, `xswarm_control`, `xswarm_providers`.
+  - Zero-dependency stdio JSON-RPC 2.0 MCP server exposing: `xswarm_list`, `xswarm_create` (with `sealed` and `failover_policy`), `xswarm_post`, `xswarm_read`, `xswarm_wait`, `xswarm_add_member` (with `allow_mcp`), `xswarm_control` (including `"reveal"`), `xswarm_providers`, `xswarm_bakeoff` (`create`/`evaluate`/`report`/`apply`), and `xswarm_gc` — all mutating tools guarded by `assertTopLevel`.
 - `src/cli.mjs`:
-  - `run` accepts a JSON spec or a goal, reuses a verified daemon, and hosts the run locally when needed. `attach --follow` streams stored messages then follows the cursor. `bakeoff` evaluates, reports, or applies an explicitly selected passing patch. `gc` archives and collects managed attempts.
+  - `run` accepts a JSON spec or `--goal` (with `--pattern`, `--team`, `--sealed`, `--budget-tokens`, `--allow-mcp`, `--compact`, `--watch`, `--jsonl`, `--open`, `--no-daemon`), reuses a verified daemon, and hosts locally when needed. `attach <id> [--since <n>] [--follow] [--jsonl]` streams stored messages and follows the cursor. `reveal <id>` unseals a sealed swarm. `bakeoff <id> [--evaluate | --apply <id|token>] [--anonymize] [--json]` evaluates, inspects, or applies a verified winning patch. `gc [--swarm <id>] [--force] [--json]` archives and collects managed worktrees. `health` probes via `resolveLiveDaemon`.
   - Daemon mutations use the control token or same-origin browser checks. Local reads remain available to the operator's OS user. See [Security Policy](SECURITY.md) for the scope of sealing and the checkout tripwire.
 
 ---
 
-## Module 6 — Premium UI (`ui/`, Owned by Worker 3: Fable)
+## Module 6 — Visual Board UI (`ui/`)
 Files: `ui/index.html`, `ui/styles.css`, `ui/app.js`, `ui/graph.js`.
-- **Zero external CDNs or network fetches** (100% offline-capable for Antigravity Sidecar iframe + localhost Chrome!).
-- **Dual-surface theming:** Automatically inherits Antigravity sidecar CSS custom properties (`--background`, `--foreground`, `--card`, `--border`, `--primary`, `--muted-foreground`) when embedded, and provides refined dark/light themes + toggle button when opened standalone in Chrome!
-- **Responsive from `360px` Antigravity sidecar pane up to `1600px+` ultrawide desktop.**
-- **All 5 tabs wired live to `/api/swarms`, `/api/swarms/:id`, `/api/swarms/:id/stream` (SSE with automatic reconnect + polling fallback), and all `POST`/`PATCH` controls:**
-  1. **Overview**: Goal hero card, outcome threads, attention/stall/error banners, active workers with live shimmering tool activity, quick composer, and empty state with **"Launch New Swarm"** + **"Run Live Demo"** buttons.
-  2. **Board**: Grouped chat feed with provider color dots (`Neon` emerald/cyan, `Sol` amber/gold, `Fable` violet/coral, `Astra` blue, `You` primary), `@mention` pills, clickable `#seq` citation jump pills, search + member/channel filter chips, collapsible long posts, Follow-Latest toggle, and inline composer with `@` quick-insert pills.
-  3. **Members**: Rich member cards with provider + model/effort badge, live status dot, real-time activity shimmer + expandable recent tool log, turns/posts/tokens (`in`/`cache`/`out`)/worktree info, plus working **Switch Model**, **Stop**, and **Kill** actions.
-  4. **Graph**: Interactive SVG `@mention` network with provider-accented nodes, weighted curved directional arrows, live animated packet pulse on new posts, full **Timeline Replay** (Play/Pause, Step, Scrubber, Speed `1x`/`2x`/`4x`, Hide inactive, Expand `@all`), and **Export SVG** + **Export Animated WebM/GIF** (Canvas frame export, zero external libs!).
+- **Zero external CDNs or network fetches** (100% offline-capable for embedded sidecar iframes and localhost Chrome).
+- **Dual-surface theming:** Automatically inherits host CSS custom properties (`--background`, `--foreground`, `--card`, `--border`, `--primary`, `--muted-foreground`) when embedded, and provides refined dark/light themes + toggle button standalone.
+- **Responsive from `360px` sidecar pane up to `1600px+` ultrawide desktop.**
+- **All 5 tabs wired live to `/api/*` and `/api/swarms/:id/stream` (SSE with automatic reconnect + polling fallback):**
+  1. **Overview**: Goal hero card with **Sealed / Revealed / Bake-Off** pills, **Reveal** confirmation flow, **Blind Mode** toggle, stuck-queue stall alert banner with **Retry / Reveal**, **Worktree Bake-Off Console** (contestants, model/failover lineage & `mixed_model` warning, diff stats, pass/fail/tamper verdicts, tripwire indicator, expandable blind diff preview, **Evaluate**, **Blind / Unblinded** toggle, **Apply Winner**), outcome threads, active workers with live shimmering tool activity, and quick composer with sealed-phase hint.
+  2. **Board**: Grouped chat feed with provider color dots, **Blind Board** masking (`Candidate 1`, `Candidate 2`…), `@mention` pills, clickable `#seq` citation jump pills, search + member/channel filter chips, collapsible long posts, Follow-Latest toggle, and inline composer.
+  3. **Members**: Rich member cards with provider + model/effort + `allow_mcp` badges, live status dot, real-time activity shimmer + expandable tool log, token/worktree stats, **Add Member** drawer (hidden on Bake-Offs, with chat-only read/inherit guardrails & `allow_mcp` profile checkboxes), **Cleanup Worktrees (GC)** drawer, plus **Switch Model** (locked on active Bake-Offs), **Stop**, **Retry**, and **Kill** actions.
+  4. **Graph**: Interactive SVG `@mention` network (respecting Blind Mode) with provider-accented nodes, weighted curved directional arrows, live animated packet pulse on new posts, full **Timeline Replay** (Play/Pause, Step, Scrubber, Speed `1x`/`2x`/`4x`, Hide inactive, Expand `@all`), and **Export SVG** + **Export 2x PNG** (Canvas export, zero external libs).
   5. **Raw & Telemetry**: Provider breakdown table + copyable raw `members.json`, `board.jsonl`, and `events.jsonl`.
-- **New Swarm Modal:** Pick a smart preset (`Focused 1-AI`, `Maker ↔ Breaker`, `Cross-Model Review Panel`, `Full Parallel Swarm`, `Custom`), enter goal + project directory, customize any member's provider/model/effort, and launch directly!
+- **New Swarm Modal & Providers Drawer:** Launch Mode toggle (**Standard Swarm** / **Sealed Mode** / **Worktree Bake-Off**), `budget_tokens`, `failover_policy`, Bake-Off verification inputs (`check_command`, `adversarial_command`, `frozen_test_paths`, `timeout_ms`), capability badges (`Chat-Only` / `Write CLI` / `Bake-Off Ready` / `MCP Profiles`), automatic chat-only read/inherit locks and Bake-Off exclusion, and per-worker `allow_mcp` profile pickers.

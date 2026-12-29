@@ -4,6 +4,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { withSwarmLockSync } from './swarm_lock.mjs';
 
 const NON_STOP_TAGS = new Set(['checkpoint', 'stall', 'blocked', 'alert', 'brief', 'failover', 'question']);
 const STOP_TAGS = new Set(['done', 'pass_clean']);
@@ -271,6 +272,8 @@ export class SwarmStore {
         : 0;
       swarms.push({
         id, title, status, pattern, cwd, created_at, updated_at,
+        phase: state.phase ?? null,
+        bakeoff: Boolean(state.bakeoff),
         member_count: Object.keys(state.members).length,
         post_count: postCount,
         alert_count: activeAlerts,
@@ -280,11 +283,11 @@ export class SwarmStore {
   }
 
   createSwarm({
-    id = `sw-${randomUUID()}`, title, goal, pattern = 'custom', cwd,
+    id = `sw-${randomUUID()}`, title, goal, pattern = 'custom', cwd, status = 'running',
     max_rounds = 12, max_concurrent = 3, failover_policy = 'auto',
     turn_timeout_ms = null, inactivity_timeout_ms = null,
     budget_tokens = null, synthesizer_debounce_ms = null, compact_packets = true,
-    threads = [], members = {},
+    threads = [], members = {}, phase, bakeoff, base_sha, bakeoff_evidence_fingerprint, create_idempotency_key,
   }) {
     const directory = this.#directory(id);
     const now = new Date().toISOString();
@@ -297,9 +300,12 @@ export class SwarmStore {
       memberMap.set(name, memberState(name, name === 'coordinator' ? { ...coordinator, ...spec } : spec));
     }
     const state = {
-      id, title, goal: goal ?? { title, line: '' }, pattern, cwd, status: 'running',
+      id, title, goal: goal ?? { title, line: '' }, pattern, cwd, status,
       created_at: now, updated_at: now, max_rounds, max_concurrent, paused: false,
       failover_policy,
+      ...(phase && { phase }),
+      ...(bakeoff && { bakeoff, base_sha, bakeoff_evidence_fingerprint }),
+      ...(create_idempotency_key && { create_idempotency_key }),
       ...(compact_packets !== false ? { compact_packets: true, compact_packet: true } : { compact_packets: false, compact_packet: false }),
       ...(turn_timeout_ms ? { turn_timeout_ms } : {}),
       ...(inactivity_timeout_ms ? { inactivity_timeout_ms } : {}),
@@ -336,16 +342,19 @@ export class SwarmStore {
     }
   }
 
-  appendMessage(swarmId, { agent, text, channel = 'main', tags = [], reply_to = null, idempotencyKey = null }) {
+  appendMessage(swarmId, options) {
+    return withSwarmLockSync(this.homeDir, safePathSegment(swarmId), () => this.#appendMessage(swarmId, options));
+  }
+
+  #appendMessage(swarmId, { agent, text, channel = 'main', tags = [], reply_to = null, idempotencyKey = null, reportReplay = false }) {
     const state = this.loadMembers(swarmId);
     if (!state) throw new Error(`Unknown swarm: ${swarmId}`);
     const filename = this.#logFile(swarmId, 'board.jsonl');
     const contents = readFile(filename);
     const existing = parseLog(contents);
     if (idempotencyKey) {
-      const recent = existing.slice(-100);
-      const duplicate = recent.find((entry) => entry.idempotency_key === idempotencyKey);
-      if (duplicate) return duplicate;
+      const duplicate = existing.find((entry) => entry.idempotency_key === idempotencyKey);
+      if (duplicate) return reportReplay ? { message: duplicate, replayed: true } : duplicate;
     }
     const latest = existing.at(-1);
     const { mentions, all, channelMentions, tags: controlTags } =
@@ -361,9 +370,15 @@ export class SwarmStore {
     appendRecord(filename, message, contents);
     state.updated_at = message.time;
     state.post_count = message.seq;
-    if (Object.hasOwn(state.members, agent)) state.members[agent].posts = (state.members[agent].posts ?? 0) + 1;
+    if (Object.hasOwn(state.members, agent)) {
+      const sender = state.members[agent];
+      sender.posts = (sender.posts ?? 0) + 1;
+      if (state.phase && sender.provider !== 'human') {
+        sender.delivered_seqs = [...new Set([...(sender.delivered_seqs || []), message.seq])];
+      }
+    }
     this.saveMembers(swarmId, state);
-    return message;
+    return reportReplay ? { message, replayed: false } : message;
   }
 
   readBoardHead(swarmId) {
@@ -371,10 +386,10 @@ export class SwarmStore {
     return entries.at(-1)?.seq ?? 0;
   }
 
-  readBoardBefore(swarmId, maxSeq, count = 4) {
+  readBoardBefore(swarmId, maxSeq, count = 4, delivered = null, excludeAgent = null) {
     const entries = parseLog(readFile(this.#logFile(swarmId, 'board.jsonl')));
     const matching = entries.filter(
-      (entry) => entry.seq <= maxSeq && entry.agent !== 'system',
+      (entry) => entry.seq <= maxSeq && entry.agent !== 'system' && entry.agent !== excludeAgent && (!delivered || delivered.has(entry.seq)),
     );
     return count > 0 ? matching.slice(-count) : [];
   }

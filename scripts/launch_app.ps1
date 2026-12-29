@@ -7,7 +7,7 @@ $ErrorActionPreference = "SilentlyContinue"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $url = "http://127.0.0.1:$Port"
 $healthUrl = "$url/api/health"
-$dataDir = Join-Path $env:USERPROFILE ".cross-swarm"
+$dataDir = if ($env:CROSS_SWARM_HOME) { $env:CROSS_SWARM_HOME } else { Join-Path $env:USERPROFILE ".cross-swarm" }
 $logFile = Join-Path $dataDir "daemon.log"
 
 function Test-CrossSwarmHealth {

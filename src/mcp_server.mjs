@@ -6,6 +6,7 @@ import { computeGraph, computeProviderTotals } from "./board.mjs";
 import { daemonFetch, resolveLiveDaemon } from "./daemon_client.mjs";
 import { recommendPattern } from "./planner.mjs";
 import { SwarmEngine } from "./swarm_engine.mjs";
+import { worktreeCleanupReport } from "./worktrees.mjs";
 
 const PROTOCOL_VERSION = "2024-11-05";
 const MAX_MCP_BUFFER_BYTES = 16 * 1024 * 1024;
@@ -74,7 +75,7 @@ export const MCP_TOOLS = [
         members: {
           type: "array",
           description:
-            "Optional custom list of member specs ({ name, provider, model, effort, tier, role, mode, isolation, brief }).",
+            "Optional custom list of member specs ({ name, provider, model, effort, tier, role, mode, isolation, brief, allow_mcp }).",
           items: { type: "object" },
         },
         max_rounds: {
@@ -92,6 +93,7 @@ export const MCP_TOOLS = [
           enum: ["auto", "pause"],
           description: 'Failover behavior on auth/quota errors: "auto" (default: auto-reroute + loud alert) or "pause" (pause member + loud alert).',
         },
+        sealed: { type: "boolean", description: "Keep workers isolated from peer posts until reveal." },
         turn_timeout_ms: {
           type: "integer",
           minimum: 10000,
@@ -266,6 +268,7 @@ export const MCP_TOOLS = [
         mode: { type: "string", enum: ["read", "write"], description: "Permission mode." },
         isolation: { type: "string", enum: ["inherit", "worktree"], description: "Workspace isolation mode." },
         brief: { type: "string", description: "Role instructions for this member." },
+        allow_mcp: { type: "array", items: { type: "string" }, description: "Operator-defined MCP profile IDs for Codex or Claude." },
         channels: {
           type: "array",
           items: { type: "string" },
@@ -280,7 +283,7 @@ export const MCP_TOOLS = [
   {
     name: "xswarm_control",
     description:
-      "Control a swarm or individual member: pause, resume, title, extend_rounds, ack_alert, complete, stop_member, retry_member, kill_member, or switch_model.",
+      "Control a swarm or member, including revealing a sealed board.",
     inputSchema: {
       type: "object",
       required: ["swarm_id", "action"],
@@ -291,6 +294,7 @@ export const MCP_TOOLS = [
           enum: [
             "pause",
             "resume",
+            "reveal",
             "title",
             "extend_rounds",
             "ack_alert",
@@ -303,6 +307,7 @@ export const MCP_TOOLS = [
           description: "Control action to execute.",
         },
         title: { type: "string", description: 'New title (required for action="title").' },
+        caller: { type: "string", description: "Name recorded when revealing the board. Defaults to coordinator." },
         max_rounds: { type: "integer", minimum: 1, description: 'New max_rounds ceiling (for action="extend_rounds").' },
         delta: { type: "integer", minimum: 1, description: 'Rounds to add if max_rounds omitted (default 12).' },
         alert_id: { type: "string", description: 'Optional specific alert ID to acknowledge (for action="ack_alert"; omit to ack all).' },
@@ -317,6 +322,48 @@ export const MCP_TOOLS = [
         tier: { type: "string", description: "Catalog tier shorthand for switch_model." },
         wake: { type: "boolean", description: "Wake member immediately after switch_model." },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xswarm_bakeoff",
+    description: "Create a sealed worktree Bake-Off, evaluate candidates in clean checkouts, read a blind or unblinded report, or apply a verified winner.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["create", "evaluate", "report", "apply"] },
+        swarm_id: { type: "string", description: "Required for evaluate, report, and apply." },
+        title: { type: "string" },
+        goal: { description: "Goal string or { title, line } object." },
+        cwd: { type: "string" },
+        initial_brief: { type: "string" },
+        members: { type: "array", items: { type: "object" } },
+        check_command: { type: "string" },
+        adversarial_command: { type: "string" },
+        frozen_test_paths: { type: "array", items: { type: "string" } },
+        auto_freeze_configs: { type: "boolean" },
+        timeout_ms: { type: "integer", minimum: 1, maximum: 600000 },
+        max_rounds: { type: "integer", minimum: 1 },
+        max_concurrent: { type: "integer", minimum: 1 },
+        budget_tokens: { type: "integer", minimum: 1 },
+        compact_packets: { type: "boolean" },
+        auto_start: { type: "boolean" },
+        failover_policy: { type: "string", enum: ["auto", "pause"] },
+        use_mock: { type: "boolean" },
+        anonymize: { type: "boolean" },
+        attempt_id: { type: "string", description: "Unblinded candidate identifier for apply." },
+        blind_token: { type: "string", description: "Opaque candidate identifier for apply." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xswarm_gc",
+    description: "Archive and collect eligible worktrees. Force requires a specific swarm to collect an unapplied Bake-Off.",
+    inputSchema: {
+      type: "object",
+      properties: { swarm_id: { type: "string" }, force: { type: "boolean" } },
       additionalProperties: false,
     },
   },
@@ -448,6 +495,7 @@ async function executeViaDaemon(daemon, name, args = {}) {
         max_rounds: args.max_rounds,
         max_concurrent: args.max_concurrent,
         failover_policy: args.failover_policy,
+        sealed: args.sealed,
         turn_timeout_ms: args.turn_timeout_ms,
         inactivity_timeout_ms: args.inactivity_timeout_ms,
         budget_tokens: args.budget_tokens,
@@ -540,6 +588,7 @@ async function executeViaDaemon(daemon, name, args = {}) {
           mode: args.mode,
           isolation: args.isolation,
           brief: args.brief,
+          allow_mcp: args.allow_mcp,
           channels: args.channels,
           use_mock: Boolean(args.use_mock),
           wake: Boolean(args.wake),
@@ -550,6 +599,10 @@ async function executeViaDaemon(daemon, name, args = {}) {
     case "xswarm_control": {
       const action = String(args.action || "");
       const swarmId = encodeURIComponent(args.swarm_id);
+      if (action === "reveal") {
+        const { swarm } = await daemonFetch(daemon, "POST", `/api/swarms/${swarmId}/reveal`, { caller: args.caller });
+        return { state: swarm };
+      }
       if (["stop_member", "retry_member", "kill_member", "switch_model"].includes(action)) {
         if (!args.member || typeof args.member !== "string") {
           throw new Error(`"member" is required for action="${action}".`);
@@ -587,14 +640,30 @@ async function executeViaDaemon(daemon, name, args = {}) {
       });
     }
 
+    case "xswarm_bakeoff": {
+      const { action, swarm_id, anonymize, ...options } = args;
+      if (action === "create") return daemonFetch(daemon, "POST", "/api/bakeoffs", options);
+      const route = `/api/swarms/${encodeURIComponent(swarm_id)}/bakeoff`;
+      if (action === "report") return daemonFetch(daemon, "GET", `${route}?anonymize=${anonymize === true}`);
+      return daemonFetch(daemon, "POST", `${route}/${action}`, options, 30 * 60_000);
+    }
+
+    case "xswarm_gc":
+      return daemonFetch(daemon, "POST", "/api/gc", args);
+
     default:
       throw new Error(`Unknown tool "${name}".`);
   }
 }
 
 export async function executeToolCall(engine, name, args = {}, { useDaemonProxy = false } = {}) {
-  if (["xswarm_create", "xswarm_add_member", "xswarm_control", "xswarm_post"].includes(name)) {
+  if (["xswarm_create", "xswarm_add_member", "xswarm_control", "xswarm_post", "xswarm_gc"].includes(name) ||
+      (name === "xswarm_bakeoff" && args.action !== "report")) {
     assertTopLevel();
+  }
+  if (name === "xswarm_bakeoff") {
+    if (!["create", "evaluate", "report", "apply"].includes(args.action)) throw new Error("Invalid bake-off action.");
+    if (args.action !== "create" && (typeof args.swarm_id !== "string" || !args.swarm_id.trim())) throw new Error("swarm_id is required.");
   }
   if (useDaemonProxy && engine?.homeDir) {
     const daemon = await resolveLiveDaemon(engine.homeDir);
@@ -644,6 +713,7 @@ export async function executeToolCall(engine, name, args = {}, { useDaemonProxy 
         max_rounds: args.max_rounds,
         max_concurrent: args.max_concurrent,
         failover_policy: args.failover_policy,
+        sealed: args.sealed,
         turn_timeout_ms: args.turn_timeout_ms,
         inactivity_timeout_ms: args.inactivity_timeout_ms,
         budget_tokens: args.budget_tokens,
@@ -752,6 +822,7 @@ export async function executeToolCall(engine, name, args = {}, { useDaemonProxy 
         mode: args.mode,
         isolation: args.isolation,
         brief: args.brief,
+        allow_mcp: args.allow_mcp,
         channels: args.channels,
         use_mock: Boolean(args.use_mock),
         wake: Boolean(args.wake),
@@ -761,6 +832,7 @@ export async function executeToolCall(engine, name, args = {}, { useDaemonProxy 
 
     case "xswarm_control": {
       const action = String(args.action || "");
+      if (action === "reveal") return { state: engine.revealSwarm(args.swarm_id, { caller: args.caller }) };
       if (action === "pause") {
         return { state: engine.pauseSwarm(args.swarm_id), provider_alerts: engine.getActiveAlerts(args.swarm_id) };
       }
@@ -813,6 +885,17 @@ export async function executeToolCall(engine, name, args = {}, { useDaemonProxy 
       }
       throw new Error(`Unsupported control action "${action}".`);
     }
+
+    case "xswarm_bakeoff": {
+      const { action, swarm_id, anonymize, ...options } = args;
+      if (action === "create") return { swarm: engine.createBakeoff(options) };
+      if (action === "report") return { report: engine.getBakeoffReport(swarm_id, { anonymized: anonymize === true }) };
+      if (action === "evaluate") return { report: await engine.evaluateBakeoff(swarm_id, options) };
+      return engine.applyBakeoffWinner(swarm_id, options);
+    }
+
+    case "xswarm_gc":
+      return worktreeCleanupReport(engine.gcWorktrees({ swarmId: args.swarm_id, force: args.force }));
 
     default:
       throw new Error(`Unknown tool "${name}".`);

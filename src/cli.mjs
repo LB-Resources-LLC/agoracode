@@ -5,23 +5,25 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { daemonFetch, readDaemonInfo, resolveLiveDaemon } from "./daemon_client.mjs";
+import { daemonFetch, resolveLiveDaemon } from "./daemon_client.mjs";
 import { runMcpStdio } from "./mcp_server.mjs";
 import { assertTopLevel } from "./recursion.mjs";
 import { startServer } from "./server.mjs";
 import { SwarmEngine } from "./swarm_engine.mjs";
 import { PATTERNS, resolveTier } from "./planner.mjs";
+import { worktreeCleanupReport } from "./worktrees.mjs";
 
-const USAGE = `Cross-Swarm — Multi-LLM Real-Time Peer-to-Peer Swarm Daemon & MCP Server
+const USAGE = `AgoraCode — Real-time peer-to-peer swarm daemon and MCP server
 
 Usage:
   cross-swarm serve [--port 4789] [--host 127.0.0.1] [--open] [--home <dir>]
   cross-swarm mcp [--home <dir>]
-  cross-swarm run <spec.json> [--watch] [--jsonl] [--open] [--no-daemon]
-  cross-swarm run --goal <text> [--pattern <name>] [--team <tier,tier,...>] [--compact] [--watch] [--jsonl] [--open] [--no-daemon]
-  cross-swarm attach <swarm_id> [--follow] [--jsonl]
+  cross-swarm run <spec.json> [--sealed] [--budget-tokens <n>] [--allow-mcp <profile,...>] [--watch] [--json | --jsonl] [--open] [--no-daemon]
+  cross-swarm run --goal <text> [--pattern <name>] [--team <tier,tier,...>] [--compact] [same options as run with a spec]
+  cross-swarm attach <swarm_id> [--since <n>] [--follow] [--json | --jsonl] [--no-daemon]
+  cross-swarm reveal <swarm_id> [--json] [--no-daemon]
   cross-swarm gc [--swarm <id>] [--force] [--json]
-  cross-swarm bakeoff <swarm_id> [--evaluate | --apply <attempt_id>] [--anonymize] [--json]
+  cross-swarm bakeoff <swarm_id> [--evaluate | --apply <attempt_id_or_blind_token>] [--anonymize] [--json] [--no-daemon]
   cross-swarm list [--home <dir>] [--json]
   cross-swarm say <swarm_id> <agent> <text> [--channel main] [--no-wake] [--home <dir>]
   cross-swarm read <swarm_id> [--since 0] [--home <dir>] [--json]
@@ -36,7 +38,15 @@ Options:
   --no-serve      For "demo": run the mock demo in the terminal and exit on completion
   --no-wake       For "say": post a checkpoint without waking peers
   --channel <ch>  For "say": target channel (default: main)
-  --since <n>     For "read": only show messages after sequence #n
+  --since <n>     For "read" and "attach": only show messages after sequence #n
+  --compact       Send compact context packets
+  --sealed        Keep peers' posts hidden until reveal
+  --budget-tokens <n>  Pause after n non-cached input and output tokens
+  --allow-mcp <profile,...>  Enable operator profiles for eligible Codex and Claude members
+  --watch         Print board messages during a run
+  --follow        Wait for the attached swarm to become idle
+  --jsonl         Print board messages and run status as newline-delimited JSON
+  --no-daemon     Use the local engine without connecting to the daemon
   --home <dir>    Override CROSS_SWARM_HOME storage directory
   --json          Output raw JSON
 `;
@@ -57,15 +67,17 @@ export function parseArgs(argv = process.argv.slice(2)) {
   };
   let command = "";
   const positionals = [];
-  const newSwitches = new Set(["compact", "watch", "jsonl", "no-daemon", "follow", "force", "evaluate", "anonymize"]);
-  const newValues = new Set(["goal", "pattern", "team", "swarm", "apply"]);
+  const newSwitches = new Set(["compact", "watch", "jsonl", "no-daemon", "follow", "force", "evaluate", "anonymize", "sealed"]);
+  const newValues = new Set(["goal", "pattern", "team", "swarm", "apply", "budget-tokens", "allow-mcp"]);
 
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
     const name = token.startsWith("--") ? token.slice(2).split("=")[0] : null;
     if (newValues.has(name)) {
       const value = token.includes("=") ? token.slice(token.indexOf("=") + 1) : args[++i];
-      if (!value || value.startsWith("--")) throw new Error(`--${name} requires a value.`);
+      if (!value || (value.startsWith("--") && (name !== "goal" || !/\s/.test(value)) && !token.includes("="))) {
+        throw new Error(`--${name} requires a value.`);
+      }
       flags[name] = value;
     } else if (newSwitches.has(name) && token === `--${name}`) {
       flags[name] = true;
@@ -138,10 +150,16 @@ function buildRunSpec(filename, flags, engine) {
       const tier = entry.trim();
       if (!tier) throw new Error("Team tiers cannot be empty.");
       if (!configured.some(({ id }) => tier === `configured:${id}`)) resolveTier(tier, { strict: true });
-      return { name: `worker-${index + 1}`, tier, role: index === 0 ? "maker" : "reviewer" };
+      return { name: `worker-${index + 1}`, tier, role: index === 0 ? "maker" : "reviewer", mode: index === 0 ? "write" : "read" };
     });
   }
   if (flags.compact) spec.compact_packets = true;
+  if (flags.sealed) spec.sealed = true;
+  if (flags["budget-tokens"] !== undefined) {
+    spec.budget_tokens = Number(flags["budget-tokens"]);
+    if (!Number.isSafeInteger(spec.budget_tokens) || spec.budget_tokens <= 0) throw new Error("--budget-tokens requires a positive integer.");
+  }
+  if (flags["allow-mcp"] !== undefined) spec.allow_mcp = flags["allow-mcp"].split(",").map((id) => id.trim());
   return { ...spec, cwd: path.resolve(spec.cwd || process.cwd()), idempotency_key: spec.idempotency_key ?? crypto.randomUUID() };
 }
 
@@ -150,15 +168,16 @@ function writeBoardMessage(message, jsonl) {
 }
 
 function swarmExitStatus({ state }) {
-  const workers = Object.values(state.members).filter((member) => member.provider !== "human" && !member.killed);
+  const workers = Object.values(state.members).filter((member) => member.provider !== "human");
   if (state.paused || (state.status !== "completed" && workers.reduce((sum, member) => sum + (member.board_turns ?? member.turns ?? 0), 0) >= state.max_rounds)) return 2;
-  if (workers.some((member) => ["error", "interrupted"].includes(member.status) || member.pause_reason === "provider_error")) return 1;
+  if (workers.some((member) => !member.killed && (member.status === "error" || member.pause_reason === "provider_error"))) return 1;
   return 0;
 }
 
-async function followBoard(engine, daemon, id, { follow, print, jsonl, signal }) {
+async function followBoard(engine, daemon, id, { follow, print, jsonl, signal, since = 0 }) {
   const endpoint = `/api/swarms/${encodeURIComponent(id)}`;
-  let cursor = 0;
+  let cursor = since;
+  const messages = [];
   const drain = async () => {
     let snapshot;
     do {
@@ -167,9 +186,10 @@ async function followBoard(engine, daemon, id, { follow, print, jsonl, signal })
         : engine.getSnapshot(id, { since: cursor, limit: 200, tail: false, includeGraph: false });
       if (!snapshot) throw new Error(`Swarm ${id} was not found.`);
       if (print) for (const message of snapshot.messages) writeBoardMessage(message, jsonl);
+      else if (print === null) messages.push(...snapshot.messages);
       cursor = snapshot.cursor;
     } while (snapshot.has_more);
-    return snapshot;
+    return print === null ? { ...snapshot, messages } : snapshot;
   };
   const done = ({ state, idle }) => state.status !== "running" && idle && !Object.values(state.members).some((m) => m.status === "working");
   let snapshot = await drain();
@@ -199,26 +219,32 @@ async function followBoard(engine, daemon, id, { follow, print, jsonl, signal })
 async function directCommand(engine, command, flags, positionals) {
   const [target] = positionals;
   if (positionals.length > 1 || (command === "gc" && target) ||
-      (["bakeoff", "attach"].includes(command) && !target)) throw new Error(`Invalid ${command} arguments.`);
+      (["bakeoff", "attach", "reveal"].includes(command) && !target)) throw new Error(`Invalid ${command} arguments.`);
   if (command === "bakeoff" && flags.apply && flags.evaluate) throw new Error("Use --evaluate or --apply separately.");
   const daemon = flags["no-daemon"] ? null : await resolveLiveDaemon(engine.homeDir);
   const route = `/api/swarms/${encodeURIComponent(target)}/bakeoff`;
   let result;
   if (command === "gc") {
-    const spec = { swarmId: flags.swarm, force: Boolean(flags.force) };
-    result = daemon ? await daemonFetch(daemon, "POST", "/api/gc", spec) : { attempts: engine.gcWorktrees(spec) };
+    const spec = { swarm_id: flags.swarm, force: Boolean(flags.force) };
+    result = daemon ? await daemonFetch(daemon, "POST", "/api/gc", spec)
+      : worktreeCleanupReport(engine.gcWorktrees({ swarmId: spec.swarm_id, force: spec.force }));
+    result.attempts = result.results ?? result.attempts;
+  } else if (command === "reveal") {
+    result = daemon ? await daemonFetch(daemon, "POST", `/api/swarms/${encodeURIComponent(target)}/reveal`, {})
+      : { swarm: engine.revealSwarm(target) };
   } else if (command === "bakeoff") {
     const options = { anonymized: Boolean(flags.anonymize) };
     const waitMs = 30 * 60_000;
     if (flags.apply) {
-      result = daemon ? await daemonFetch(daemon, "POST", `${route}/apply`, { attempt_id: flags.apply })
-        : engine.applyBakeoffWinner(target, flags.apply);
+      const selector = flags.apply.startsWith("blind_") ? { blind_token: flags.apply } : { attempt_id: flags.apply };
+      result = daemon ? await daemonFetch(daemon, "POST", `${route}/apply`, selector, waitMs)
+        : await engine.applyBakeoffWinner(target, selector);
     } else {
       if (flags.evaluate) {
         if (daemon) await daemonFetch(daemon, "POST", `${route}/evaluate`, {}, waitMs);
         else await engine.evaluateBakeoff(target);
       }
-      result = daemon ? await daemonFetch(daemon, "GET", `${route}?anonymize=${options.anonymized}`)
+      result = daemon ? (await daemonFetch(daemon, "GET", `${route}?anonymize=${options.anonymized}`)).report
         : engine.getBakeoffReport(target, options);
     }
   } else {
@@ -235,19 +261,24 @@ async function directCommand(engine, command, flags, positionals) {
           : spec.bakeoff ? engine.createBakeoff(spec) : engine.createSwarm(spec);
         id = swarm.id;
         createdLocally = !daemon;
-        process.stdout.write(flags.jsonl ? `${JSON.stringify({ type: "swarm", id })}\n` : `Swarm ${id}\n`);
+        if (!flags.json || flags.jsonl) process.stdout.write(flags.jsonl ? `${JSON.stringify({ type: "swarm", id })}\n` : `Swarm ${id}\n`);
         if (flags.open) {
           observer = daemon || await startServer(engine, { port: 0 });
           openBrowser(`${observer.url}/?swarm=${encodeURIComponent(id)}`);
         }
       }
       const snapshot = await followBoard(engine, daemon, id, {
-        follow: command === "run" || flags.follow, print: command === "attach" || flags.watch || flags.jsonl,
+        follow: command === "run" || flags.follow, since: flags.since,
+        print: flags.json && !flags.jsonl ? (command === "attach" ? null : false) : command === "attach" || flags.watch || flags.jsonl,
         jsonl: flags.jsonl, signal: controller.signal,
       });
-      if (command === "attach") return 0;
+      if (command === "attach") {
+        if (flags.json && !flags.jsonl) process.stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`);
+        return 0;
+      }
       const status = snapshot.state.status;
-      process.stdout.write(flags.jsonl ? `${JSON.stringify({ type: "status", status, id })}\n` : `Swarm ${id}: ${status}\n`);
+      const output = { type: "status", status, id };
+      process.stdout.write(flags.json || flags.jsonl ? `${JSON.stringify(output)}\n` : `Swarm ${id}: ${status}\n`);
       return swarmExitStatus(snapshot);
     } catch (error) {
       if (!controller.signal.aborted) throw error;
@@ -261,6 +292,7 @@ async function directCommand(engine, command, flags, positionals) {
     }
   }
   if (flags.json || command === "bakeoff") process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else if (command === "reveal") process.stdout.write(`Swarm ${result.swarm.id}: ${result.swarm.phase}\n`);
   else for (const attempt of result.attempts) {
     process.stdout.write(`${attempt.swarm_id}/${attempt.attempt_id} ${attempt.removed ? "removed" : `retained (${attempt.reason})`}\n`);
   }
@@ -342,7 +374,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     runMcpStdio({ homeDir: flags.home });
     return;
   }
-  if (["run", "say", "demo", "gc", "serve"].includes(command) ||
+  if (["run", "say", "demo", "gc", "reveal", "serve"].includes(command) ||
       (command === "bakeoff" && (flags.apply || flags.evaluate))) assertTopLevel();
 
   const engine = new SwarmEngine({
@@ -350,7 +382,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     reconcileOrphans: command === "serve" || command === "demo",
   });
 
-  if (["run", "attach", "gc", "bakeoff"].includes(command)) return directCommand(engine, command, flags, positionals);
+  if (["run", "attach", "gc", "reveal", "bakeoff"].includes(command)) return directCommand(engine, command, flags, positionals);
 
   if (command === "list") {
     const swarms = engine.listSwarms();
@@ -364,7 +396,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (command === "health") {
     const meta = engine.getMeta();
-    const daemon = readDaemonInfo(engine.homeDir);
+    const daemon = await resolveLiveDaemon(engine.homeDir);
     const safeDaemon = daemon
       ? { pid: daemon.pid, url: daemon.url, started_at: daemon.started_at, has_token: Boolean(daemon.token) }
       : null;

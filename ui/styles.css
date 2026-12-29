@@ -2894,6 +2894,398 @@ select,
 }
 
 /* ==========================================================================
+   v3.2 — Sealed / Bake-Off Console, Capability Matrix, Worker MCP & GC
+   ========================================================================== */
+.pill-bakeoff {
+  background: var(--prov-claude-soft);
+  border-color: color-mix(in srgb, var(--prov-claude) 42%, transparent);
+  color: var(--prov-claude);
+}
+
+.pill-phase-sealed {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+  color: var(--warn);
+}
+
+.pill-phase-revealed {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 38%, transparent);
+  color: var(--ok);
+}
+
+.mono-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.pill-cap-chat {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+  color: var(--warn);
+}
+
+.pill-cap-write {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 34%, transparent);
+  color: var(--ok);
+}
+
+.pill-cap-read {
+  background: var(--surface-elevated);
+  border-color: var(--border-color);
+  color: var(--fg-secondary);
+}
+
+.pill-cap-bakeoff {
+  background: var(--prov-claude-soft);
+  border-color: color-mix(in srgb, var(--prov-claude) 36%, transparent);
+  color: var(--prov-claude);
+}
+
+.pill-cap-mcp {
+  background: var(--info-soft);
+  border-color: color-mix(in srgb, var(--info) 36%, transparent);
+  color: var(--info);
+}
+
+.pill-verdict-pass {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+  color: var(--ok);
+}
+
+.pill-verdict-fail,
+.pill-verdict-tamper {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  color: var(--danger);
+}
+
+.pill-verdict-pending {
+  background: var(--surface-elevated);
+  border-color: var(--border-color);
+  color: var(--fg-muted);
+}
+
+.sealed-composer-hint {
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reveal-confirm-bar {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 44%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.reveal-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* Bake-Off Console Card */
+.bakeoff-card {
+  border-color: color-mix(in srgb, var(--prov-claude) 30%, var(--border-color));
+}
+
+.bakeoff-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.bakeoff-header-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.bakeoff-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bakeoff-candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bakeoff-candidate-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bakeoff-candidate-card[data-verdict="pass"] {
+  border-color: color-mix(in srgb, var(--ok) 38%, var(--border-color));
+}
+
+.bakeoff-candidate-card[data-verdict="fail"],
+.bakeoff-candidate-card[data-verdict="rejected_test_tamper"] {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border-color));
+}
+
+.bakeoff-candidate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bakeoff-candidate-id {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.bakeoff-candidate-name {
+  font-weight: 650;
+  font-size: 13.5px;
+}
+
+.bakeoff-candidate-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bakeoff-evidence-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.bakeoff-diff-stat {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  background: var(--surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-xs);
+  padding: 5px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bakeoff-diff-view {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  border: 1px solid var(--border-color);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.48;
+  max-height: 340px;
+  overflow: auto;
+  white-space: pre;
+  color: var(--fg-secondary);
+}
+
+.diff-line {
+  display: block;
+  min-height: 1.48em;
+}
+
+.diff-line-add {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.diff-line-del {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.diff-line-hunk {
+  color: var(--info);
+  font-weight: 600;
+}
+
+/* Modal Bake-Off & Capability Guardrails */
+.bakeoff-modal-card {
+  background: var(--bg-subtle);
+  border-color: color-mix(in srgb, var(--prov-claude) 30%, var(--border-color));
+}
+
+.modal-bakeoff-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.route-capability-hint {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.lineup-row-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lineup-caps-row,
+.provider-caps-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.mcp-checkbox-list {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border-color);
+  min-height: 30px;
+}
+
+.mcp-chip-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--fg);
+  cursor: pointer;
+  user-select: none;
+}
+
+.mcp-chip-check input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 13px;
+  height: 13px;
+  cursor: pointer;
+}
+
+.mcp-chip-check.is-disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.mcp-chip-check.is-disabled input[type="checkbox"] {
+  cursor: not-allowed;
+}
+
+.mcp-disabled-note {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+/* Worktrees & GC Drawer */
+.gc-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gc-controls-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.gc-scope-field {
+  min-width: 190px;
+}
+
+.gc-force-check {
+  padding-bottom: 5px;
+}
+
+.gc-results {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gc-result-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.gc-result-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+}
+
+/* ==========================================================================
    Toasts
    ========================================================================== */
 .toast-region {
@@ -3012,6 +3404,9 @@ select,
     grid-template-columns: 1fr;
   }
   .workers-strip {
+    grid-template-columns: 1fr;
+  }
+  .modal-bakeoff-grid {
     grid-template-columns: 1fr;
   }
 }

@@ -23,6 +23,8 @@ import { readDaemonInfo, startServer } from "../src/server.mjs";
 import { SwarmEngine } from "../src/swarm_engine.mjs";
 import { prepareWorkspace } from "../src/worktrees.mjs";
 
+delete process.env.CROSS_SWARM_DEPTH;
+
 const tempDirs = [];
 function makeTempDir(prefix = "xswarm-overhaul-") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

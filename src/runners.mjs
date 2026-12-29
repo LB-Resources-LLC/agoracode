@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { defaultHome } from './board.mjs';
+import { executable, isFile, pathDirectories } from './executables.mjs';
 import { runOpenAICompatible, testOpenAICompatible } from './openai_compatible.mjs';
 import { readProviderConfig } from './provider_config.mjs';
 import { codexMcpArgs, resolveWorkerMcp, withClaudeMcpConfig } from './worker_mcp.mjs';
@@ -15,8 +16,10 @@ import { codexMcpArgs, resolveWorkerMcp, withClaudeMcpConfig } from './worker_mc
 const WINDOWS = process.platform === 'win32';
 const PROJECT_DIR = fileURLToPath(new URL('../', import.meta.url));
 const MAX_AGY_PROMPT_CHARS = 24_000;
+export const AGY_PACKET_BUDGET = 21_000;
 const MAX_PROVIDER_OUTPUT_CHARS = 4 * 1024 * 1024;
 const TERMINATE_GRACE_MS = 4_000;
+const FAILOVER_PROVIDERS = new Set(['agy', 'claude', 'codex']);
 
 function route(provider, tier, label, model, effort, badgeColor, costTier = 'standard', costRank = 2) {
   return { provider, tier, label, model, effort, badgeColor, costTier, costRank };
@@ -110,13 +113,18 @@ export function registerProvider(name, adapter) {
 const EXCLUDED_ENV = new Set([
   'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL', 'CODEX_BASE_URL',
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'GOOGLE_GENAI_USE_VERTEXAI',
+  'GITHUB_TOKEN', 'GH_TOKEN', 'NPM_TOKEN', 'DATABASE_URL', 'SSH_AUTH_SOCK',
 ]);
 
 export function subscriptionEnv(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key]) => {
     const name = key.toUpperCase();
-    return !EXCLUDED_ENV.has(name) && !/(?:^|_)API_?KEYS?(?:_|$)/.test(name);
+    return !EXCLUDED_ENV.has(name) && !name.startsWith('AWS_') && !/(?:^|_)API_?KEYS?(?:_|$)/.test(name);
   }));
+}
+
+export function isFailoverProvider(provider) {
+  return FAILOVER_PROVIDERS.has(provider);
 }
 
 export function findCatalogEntry({ provider, model, effort, tier } = {}) {
@@ -282,7 +290,7 @@ export function getFailoverRoute(
   const excluded = new Set([...excludedProviders, provider]);
   const probed = availableProviders || probeProviders();
   const isAvailable = (prov) => {
-    if (prov === 'mock' || prov === 'grok' || prov === 'gemini' || prov === 'opencode' || excluded.has(prov)) return false;
+    if (!isFailoverProvider(prov) || excluded.has(prov)) return false;
     const info = probed?.[prov];
     return Boolean(info?.available);
   };
@@ -324,26 +332,6 @@ export function getFailoverRoute(
     costDelta,
     fromCostTier: sourceEntry?.costTier || 'standard',
   };
-}
-
-function isFile(filename, mode = constants.R_OK) {
-  if (!filename) return false;
-  try {
-    accessSync(filename, mode);
-    return statSync(filename).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function pathDirectories() {
-  return (process.env.PATH ?? '').split(path.delimiter).map((directory) => directory.replace(/^"|"$/g, '')).filter(path.isAbsolute);
-}
-
-function executable(command) {
-  const names = WINDOWS && !path.extname(command) ? [`${command}.exe`, `${command}.com`] : [command];
-  const candidates = path.isAbsolute(command) ? names : pathDirectories().flatMap((dir) => names.map((name) => path.join(dir, name)));
-  return candidates.find((candidate) => (!WINDOWS || /\.(?:exe|com)$/i.test(candidate)) && isFile(candidate, constants.X_OK)) ?? '';
 }
 
 function findExecutable(name) {
@@ -1057,16 +1045,61 @@ function runCli({ provider, bin, args, cwd, env, stdin, signal, onActivity, onCh
   });
 }
 
-export async function runEvidenceCheck(command, { cwd, timeoutMs, homeDir }) {
+const EVIDENCE_ENV = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'COMSPEC', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'TERM']);
+const EVIDENCE_TAIL_BYTES = 128 * 1024;
+
+export async function runEvidenceCheck(command, { cwd, timeoutMs = 120_000, homeDir = defaultHome() }) {
   const start = performance.now();
   const { secretNames } = resolveWorkerMcp({ homeDir });
-  const env = Object.fromEntries(Object.entries(subscriptionEnv()).filter(([name]) => !secretNames.has(name.toUpperCase())));
-  const signal = AbortSignal.timeout(timeoutMs);
-  const result = await runCli({ provider: 'Evidence check', bin: command, args: [], cwd, env, signal,
-    shell: true, plain: true, maxOutput: 128_000 });
-  return { verdict: result.ok && !signal.aborted ? 'pass' : 'fail', exit_code: signal.aborted ? 124 : result.rc,
-    wall_ms: Math.round(performance.now() - start), output: result.text.slice(-8000),
-    error: signal.aborted ? 'Evidence check timed out' : result.error };
+  const env = { NoDefaultCurrentDirectoryInExePath: '1', CROSS_SWARM_DEPTH: '1' };
+  for (const [name, value] of Object.entries(process.env)) {
+    if (EVIDENCE_ENV.has(name.toUpperCase()) && !secretNames.has(name.toUpperCase())) env[name] = value;
+  }
+  const shell = WINDOWS ? process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : '/bin/sh';
+  if (!path.isAbsolute(shell)) throw new Error('Evidence shell must have an absolute path.');
+
+  return new Promise((resolve) => {
+    const child = spawn(command, [], { cwd, env, shell, detached: !WINDOWS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let tail = Buffer.alloc(0);
+    let settled = false;
+    let timedOut = false;
+    let groupKilled = false;
+    const append = (chunk) => {
+      tail = Buffer.concat([tail, chunk]).subarray(-EVIDENCE_TAIL_BYTES);
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    const killGroup = () => {
+      if (WINDOWS || !child.pid || groupKilled) return;
+      groupKilled = true;
+      try { process.kill(-child.pid, 'SIGKILL'); } catch (error) {
+        if (error.code !== 'ESRCH') child.kill('SIGKILL');
+      }
+    };
+    const finish = (code, error = '') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      killGroup();
+      resolve({ verdict: code === 0 && !error ? 'pass' : 'fail', exit_code: code,
+        wall_ms: Math.round(performance.now() - start), output: tail.toString('utf8'),
+        error: error || (code !== 0 ? `Evidence check exited with code ${code}` : '') });
+    };
+    const timer = setTimeout(async () => {
+      if (settled) return;
+      timedOut = true;
+      await terminateProcess(child);
+      finish(124, 'Evidence check timed out');
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, timeoutMs);
+    // Descendants can keep the pipes open after the shell exits.
+    child.once('exit', killGroup);
+    child.once('error', (error) => finish(1, error.message));
+    child.once('close', (code) => {
+      if (!timedOut) finish(code ?? 1);
+    });
+  });
 }
 
 function unavailable(provider) {
@@ -1117,6 +1150,46 @@ const claude = {
   },
 };
 
+export function windowsArgumentLength(value) {
+  let length = value.length + 2;
+  for (const [, slashes, quote] of value.matchAll(/(\\*)("|$)/g)) {
+    length += slashes.length + (quote ? 1 : 0);
+  }
+  return length;
+}
+
+export function limitAgyPrompt(prompt, budget = MAX_AGY_PROMPT_CHARS) {
+  const text = String(prompt || '');
+  if (windowsArgumentLength(text) <= budget) return text;
+  const prefixEnd = text.lastIndexOf('\n') + 1;
+  if (text.startsWith('Cross-Swarm context packet v1.') && prefixEnd) {
+    const prefix = text.slice(0, prefixEnd);
+    const packet = JSON.parse(text.slice(prefixEnd));
+    const render = () => prefix + JSON.stringify(packet);
+    while (packet.posts.length > 2 && windowsArgumentLength(render()) > budget) {
+      packet.posts.splice(1, 1);
+      packet.omitted = (packet.omitted ?? 0) + 1;
+    }
+    while (windowsArgumentLength(render()) > budget) {
+      const longest = packet.posts.reduce((best, row) => !best || row[3].length > best[3].length ? row : best, null);
+      if (!longest?.[3].length) throw new Error('AgoraCode context packet metadata exceeds the agy argument budget.');
+      longest[3] = longest[3].length > 64 ? `${longest[3].slice(0, Math.floor(longest[3].length / 2))} [truncated]` : '';
+    }
+    return render();
+  }
+  const marker = '\n\n[... middle omitted to stay within Windows CLI arg limit ...]\n\n';
+  const clip = (length) => `${text.slice(0, length)}${marker}${text.slice(text.length - length)}`;
+  let low = 0;
+  let high = Math.floor(text.length / 2) + 1;
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (windowsArgumentLength(clip(middle)) <= budget) low = middle;
+    else high = middle;
+  }
+  if (windowsArgumentLength(clip(low)) > budget) throw new Error('agy argument budget is exhausted.');
+  return clip(low);
+}
+
 const agy = {
   probe: () => findExecutable('agy'),
   run(context) {
@@ -1134,9 +1207,8 @@ const agy = {
       '--output-format', 'stream-json',
     );
     if (sessionId) args.push('--resume', sessionId);
-    const safePrompt = typeof prompt === 'string' && prompt.length > MAX_AGY_PROMPT_CHARS
-      ? `${prompt.slice(0, 12_000)}\n\n[... middle omitted to stay within Windows CLI arg limit ...]\n\n${prompt.slice(-11_500)}`
-      : String(prompt || '');
+    const occupied = [bin, ...args, '-p'].reduce((length, argument) => length + windowsArgumentLength(String(argument)) + 1, 0);
+    const safePrompt = limitAgyPrompt(prompt, Math.min(MAX_AGY_PROMPT_CHARS, 32_766 - occupied));
     args.push('-p', safePrompt);
     return runCli({ ...context, bin, args });
   },

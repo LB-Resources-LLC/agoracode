@@ -13,6 +13,8 @@ import {
 } from '../src/runners.mjs';
 import { isGitRepo, prepareWorkspace, removeWorktree } from '../src/worktrees.mjs';
 
+delete process.env.CROSS_SWARM_DEPTH;
+
 const projectRoot = realpathSync.native(fileURLToPath(new URL('../', import.meta.url)));
 const zeroTokens = { input: 0, cache_read: 0, output: 0 };
 
@@ -152,9 +154,9 @@ describe('SwarmStore', () => {
     writeFileSync(path.join(root, 'swarms', 'stray'), 'ignore');
     assert.deepEqual(store.listSwarms(), [
       { id: 'checkpoints', title: 'Checkpoints', status: 'running', pattern: 'custom', cwd: root,
-        created_at: state.created_at, updated_at: third.time, member_count: 3, post_count: 3, alert_count: 0 },
+        created_at: state.created_at, updated_at: third.time, phase: null, bakeoff: false, member_count: 3, post_count: 3, alert_count: 0 },
       { id: 'earlier', title: 'Earlier', status: 'running', pattern: 'custom', cwd: root,
-        created_at: older.created_at, updated_at: older.updated_at, member_count: 1, post_count: 0, alert_count: 0 },
+        created_at: older.created_at, updated_at: older.updated_at, phase: null, bakeoff: false, member_count: 1, post_count: 0, alert_count: 0 },
     ]);
   });
 
@@ -382,7 +384,7 @@ describe('Provider registry and environment', () => {
 
   it('registers object and function adapters and normalizes unknown providers', async (t) => {
     const cwd = fixture(t);
-    useEnv(t, { CROSS_SWARM_CORE_SETTING: 'preserved', CROSS_SWARM_CORE_API_KEY: 'fake-credential' });
+    useEnv(t, { CROSS_SWARM_HOME: cwd, CROSS_SWARM_CORE_SETTING: 'preserved', CROSS_SWARM_CORE_API_KEY: 'fake-credential' });
     const activity = [];
     registerProvider('core-custom', {
       probe: () => 'fixture:custom',

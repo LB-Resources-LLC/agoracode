@@ -62,8 +62,9 @@ function normalizeEntry(id, raw) {
 
   if (type === 'openai') {
     const api_key_env = raw.api_key_env === undefined || raw.api_key_env === '' ? '' : field(raw.api_key_env, 'api_key_env', 128);
-    if (api_key_env && !/^CROSS_SWARM_PROVIDER_[A-Z0-9_]+_API_KEY$/.test(api_key_env)) {
-      throw new ProviderConfigError('api_key_env must be a dedicated CROSS_SWARM_PROVIDER_<NAME>_API_KEY environment variable.');
+    const expected = `CROSS_SWARM_PROVIDER_${common.id.toUpperCase().replaceAll('-', '_')}_API_KEY`;
+    if (api_key_env && api_key_env !== expected) {
+      throw new ProviderConfigError(`api_key_env must be ${expected} for provider ${common.id}.`);
     }
     return { ...common, base_url: normalizeBaseUrl(raw.base_url), api_key_env };
   }

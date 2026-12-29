@@ -224,6 +224,7 @@
         <div class="panel-inner overview-layout" id="overview-body">
           <div id="overview-hero"></div>
           <div id="overview-alerts"></div>
+          <div id="overview-bakeoff"></div>
           <div id="overview-workers-section"></div>
           <div id="overview-threads-section"></div>
 
@@ -233,6 +234,7 @@
               <h2 class="section-heading">Quick Broadcast</h2>
               <span class="hint-text">Ctrl+Enter to send</span>
             </div>
+            <div id="overview-sealed-hint" class="sealed-composer-hint" hidden></div>
             <div class="mention-chips" id="overview-mention-chips" aria-label="Quick mention buttons"></div>
             <div class="composer-row">
               <textarea
@@ -281,6 +283,14 @@
                 <span class="inline-count" id="board-filter-count" hidden>0</span>
               </button>
 
+              <button type="button" id="board-blind-btn" class="btn btn-toggle btn-sm" aria-pressed="false" title="Mask contestant names and model identities on the board" hidden>
+                <span>Blind Board</span>
+              </button>
+
+              <button type="button" id="board-reveal-btn" class="btn btn-primary btn-sm" title="Reveal sealed peer posts and drain queued wakeups" hidden>
+                <span>Reveal Peers</span>
+              </button>
+
               <button type="button" id="board-follow-btn" class="btn btn-toggle btn-sm" aria-pressed="true" title="Automatically scroll to newest posts">
                 <span class="follow-dot" aria-hidden="true"></span>
                 <span>Follow Latest</span>
@@ -313,6 +323,7 @@
           </div>
 
           <div class="board-composer">
+            <div id="board-sealed-hint" class="sealed-composer-hint" hidden></div>
             <div class="board-composer-top">
               <div class="mention-chips" id="board-mention-chips" aria-label="Insert member mention"></div>
               <span class="channel-target-pill" id="board-target-channel">#main</span>
@@ -350,6 +361,9 @@
                 <input type="checkbox" id="toggle-show-killed" />
                 <span>Show killed <span id="killed-count-label">(0)</span></span>
               </label>
+              <button type="button" id="btn-toggle-gc" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="gc-drawer" title="Archive and clean up detached Git worktrees">
+                <span>Cleanup Worktrees (GC)</span>
+              </button>
               <button type="button" id="btn-toggle-add-member" class="btn btn-primary btn-sm" aria-expanded="false" aria-controls="add-member-drawer">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 5v14"></path><path d="M5 12h14"></path>
@@ -357,6 +371,29 @@
                 <span>Add Member</span>
               </button>
             </div>
+          </div>
+
+          <!-- Inline Worktrees & GC Drawer -->
+          <div id="gc-drawer" class="card gc-drawer" hidden>
+            <div class="card-header-row">
+              <h3 class="drawer-title">Cleanup Managed Worktrees (GC)</h3>
+              <button type="button" id="btn-close-gc" class="btn btn-ghost btn-sm">Close</button>
+            </div>
+            <div class="gc-controls-row">
+              <div class="field gc-scope-field">
+                <label for="gc-scope">Scope</label>
+                <select id="gc-scope" class="select-input select-sm">
+                  <option value="swarm">Current Swarm Only</option>
+                  <option value="all">All Completed / Idle Swarms</option>
+                </select>
+              </div>
+              <label class="toggle-check gc-force-check" title="Archives candidate patches first, then removes worktrees even if dirty or containing ignored files (or unapplied Bake-Off when scoped to a single swarm)">
+                <input type="checkbox" id="gc-force" />
+                <span>Force cleanup (discard dirty/ignored files after archiving patch)</span>
+              </label>
+              <button type="button" id="btn-run-gc" class="btn btn-secondary btn-sm">Run GC</button>
+            </div>
+            <div id="gc-results" class="gc-results" hidden></div>
           </div>
 
           <!-- Inline Add Member Drawer -->
@@ -373,6 +410,7 @@
               <div class="field">
                 <label for="add-member-route">Provider &amp; Model</label>
                 <select id="add-member-route" class="select-input"></select>
+                <div id="add-member-route-hint" class="route-capability-hint" hidden></div>
               </div>
               <div class="field">
                 <label for="add-member-role">Role</label>
@@ -391,6 +429,10 @@
                   <option value="inherit">inherit (shared workspace)</option>
                   <option value="worktree">worktree (isolated git worktree)</option>
                 </select>
+              </div>
+              <div class="field field-full" id="add-member-mcp-field">
+                <label>Worker MCP Profiles (<code class="inline-code">allow_mcp</code>)</label>
+                <div id="add-member-mcp-list" class="mcp-checkbox-list"></div>
               </div>
               <div class="field field-full">
                 <label for="add-member-brief">Assignment Brief</label>
@@ -479,8 +521,21 @@
       </div>
 
       <form id="new-swarm-form" class="modal-body">
-        <!-- Preset Cards -->
+        <!-- Launch Mode Switcher -->
         <div class="modal-section">
+          <div class="section-row">
+            <label class="field-section-label">Launch Mode</label>
+            <div class="segmented-control" role="tablist" aria-label="Swarm launch mode" id="launch-mode-tabs">
+              <button type="button" class="seg-btn" role="tab" aria-selected="true" data-launch-mode="standard">Standard Swarm</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-launch-mode="sealed">Sealed Mode</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-launch-mode="bakeoff">Worktree Bake-Off</button>
+            </div>
+          </div>
+          <div id="launch-mode-banner" class="rationale-banner" hidden></div>
+        </div>
+
+        <!-- Preset Cards -->
+        <div class="modal-section" id="modal-pattern-section">
           <div class="section-row">
             <label class="field-section-label">Coordination Pattern</label>
             <button type="button" id="btn-auto-recommend" class="btn btn-ghost btn-sm" title="Recommend best pattern from your goal description">
@@ -505,7 +560,7 @@
 
           <div class="field field-wide">
             <label for="new-swarm-cwd">Workspace Directory</label>
-            <input type="text" id="new-swarm-cwd" class="text-input mono-input" placeholder="Leave blank for server working directory" />
+            <input type="text" id="new-swarm-cwd" class="text-input mono-input" placeholder="Leave blank for server working directory (clean Git repo required for Bake-Off)" />
           </div>
 
           <div class="field">
@@ -516,6 +571,50 @@
           <div class="field">
             <label for="new-swarm-concurrent">Max Concurrent</label>
             <input type="number" id="new-swarm-concurrent" class="text-input" min="1" max="16" value="3" />
+          </div>
+
+          <div class="field">
+            <label for="new-swarm-budget">Budget Tokens (optional)</label>
+            <input type="number" id="new-swarm-budget" class="text-input" min="1000" step="1000" placeholder="e.g. 150000" />
+          </div>
+
+          <div class="field">
+            <label for="new-swarm-failover">Failover Policy</label>
+            <select id="new-swarm-failover" class="select-input">
+              <option value="auto">auto (reroute + alert)</option>
+              <option value="pause">pause (hold + alert)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Bake-Off Verification Controls -->
+        <div class="modal-section card bakeoff-modal-card" id="modal-bakeoff-section" hidden>
+          <div class="section-row">
+            <label class="field-section-label">Bake-Off Verification &amp; Frozen Tests</label>
+            <span class="hint-text">Clean-room replay against pinned base HEAD</span>
+          </div>
+          <div class="form-grid modal-bakeoff-grid">
+            <div class="field">
+              <label for="new-swarm-check-cmd">Check Command</label>
+              <input type="text" id="new-swarm-check-cmd" class="text-input mono-input" placeholder="e.g. npm test" />
+            </div>
+            <div class="field">
+              <label for="new-swarm-adv-cmd">Adversarial Command (optional)</label>
+              <input type="text" id="new-swarm-adv-cmd" class="text-input mono-input" placeholder="e.g. npm run test:adversarial" />
+            </div>
+            <div class="field field-full">
+              <label for="new-swarm-frozen-paths">Frozen Test Paths (comma or newline separated)</label>
+              <textarea id="new-swarm-frozen-paths" class="textarea-input mono-input" rows="2" placeholder="tests/core.test.mjs&#10;tests/security.test.mjs"></textarea>
+              <span class="hint-text">Repo-relative paths restored verbatim from base HEAD before evaluation. Standard test-runner configs are auto-frozen.</span>
+            </div>
+            <div class="field">
+              <label for="new-swarm-evidence-timeout">Evidence Timeout (ms)</label>
+              <input type="number" id="new-swarm-evidence-timeout" class="text-input" min="1000" max="600000" step="1000" placeholder="120000" />
+            </div>
+            <div class="field">
+              <label for="new-swarm-initial-brief">Initial Contestant Brief (optional)</label>
+              <input type="text" id="new-swarm-initial-brief" class="text-input" placeholder="Defaults to sealed @all kickoff from goal" />
+            </div>
           </div>
         </div>
 
@@ -531,6 +630,7 @@
               <button type="button" id="btn-add-lineup-row" class="btn btn-secondary btn-sm">+ Add Member</button>
             </div>
           </div>
+          <div id="lineup-guardrail-note" class="hint-text" hidden></div>
           <div class="lineup-list" id="lineup-list"></div>
         </div>
 
@@ -641,8 +741,8 @@
               </div>
               <div class="field field-full">
                 <label for="prov-api-key-env">API Key Environment Variable Name</label>
-                <input type="text" id="prov-api-key-env" class="text-input mono-input" placeholder="e.g. CROSS_SWARM_PROVIDER_BRUTAL_API_KEY (blank for keyless local)" autocomplete="off" spellcheck="false" />
-                <span class="provider-security-note">Security: stores an env-var <strong>name</strong> only matching <code class="inline-code">CROSS_SWARM_PROVIDER_&lt;NAME&gt;_API_KEY</code> (never raw keys). Restart the daemon after setting new env vars.</span>
+                <input type="text" id="prov-api-key-env" class="text-input mono-input" placeholder="e.g. CROSS_SWARM_PROVIDER_BRUTAL_KIMI_API_KEY (blank for keyless local)" autocomplete="off" spellcheck="false" />
+                <span class="provider-security-note">Security: stores an env-var <strong>name</strong> only, bound deterministically to the Provider ID: <code class="inline-code">CROSS_SWARM_PROVIDER_&lt;ID_UPPER_UNDERSCORES&gt;_API_KEY</code> (never raw keys). Restart the daemon after setting new env vars.</span>
               </div>
             </div>
 

@@ -13,6 +13,8 @@ import { PATTERNS, listPatterns, recommendPattern } from "../src/planner.mjs";
 import { startServer } from "../src/server.mjs";
 import { SwarmEngine } from "../src/swarm_engine.mjs";
 
+delete process.env.CROSS_SWARM_DEPTH;
+
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -730,7 +732,7 @@ describe("MCP stdio server", () => {
     assert.equal(lines[0].id, 1);
     assert.equal(lines[0].result.serverInfo.name, "cross-swarm");
     assert.equal(lines[1].id, 2);
-    assert.equal(lines[1].result.tools.length, 8);
+    assert.deepEqual(lines[1].result.tools.map(({ name }) => name), MCP_TOOLS.map(({ name }) => name));
   });
 });
 

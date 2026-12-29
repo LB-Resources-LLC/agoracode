@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { renameWithRetry } from "./board.mjs";
 import {
   computeHealthProof,
   computeHomeFingerprint,
@@ -12,6 +13,7 @@ import {
 import { recommendPattern } from "./planner.mjs";
 import { ProviderConfigError } from "./provider_config.mjs";
 import { EngineError } from "./swarm_engine.mjs";
+import { worktreeCleanupReport } from "./worktrees.mjs";
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 const MAX_413_DRAIN_BYTES = 4 * 1024 * 1024; // Bound drain before 413 so clients read status cleanly
@@ -357,6 +359,7 @@ function mapErrorStatus(err) {
   if (err instanceof EngineError || err instanceof ProviderConfigError) {
     return { status: err.statusCode, message: err.message, headers: {} };
   }
+  if (err?.code === "SWARM_BUSY") return { status: 409, message: err.message, headers: {} };
   const msg = err instanceof Error ? err.message : String(err);
   if (
     /invalid\s+(swarm|member)|path\s+traversal|unsafe\s+id|safe\s+path\s+segment/i.test(
@@ -623,7 +626,7 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       const body = await readJsonBody(req);
       if (pathname === "/api/bakeoffs") return sendJson(res, 201, { swarm: engine.createBakeoff(body) });
       if (body.force !== undefined && typeof body.force !== "boolean") throw new HttpError(400, "force must be a boolean.");
-      return sendJson(res, 200, { attempts: engine.gcWorktrees(body) });
+      return sendJson(res, 200, worktreeCleanupReport(engine.gcWorktrees({ swarmId: body.swarm_id ?? body.swarmId, force: body.force })));
     }
 
     // Routes under /api/swarms/:id/...
@@ -650,20 +653,20 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
 
       if (parts.length === 4 && sub === "reveal") {
         if (method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
-        await readJsonBody(req);
-        return sendJson(res, 200, { swarm: engine.revealSwarm(swarmId) });
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { swarm: engine.revealSwarm(swarmId, { caller: body.caller }) });
       }
 
       if (sub === "bakeoff") {
         if (parts.length === 4) {
           if (method !== "GET") return sendMethodNotAllowed(res, ["GET"]);
-          return sendJson(res, 200, engine.getBakeoffReport(swarmId, { anonymized: url.searchParams.get("anonymize") === "true" }));
+          return sendJson(res, 200, { report: engine.getBakeoffReport(swarmId, { anonymized: url.searchParams.get("anonymize") === "true" }) });
         }
         if (parts.length === 5 && ["evaluate", "apply"].includes(parts[4])) {
           if (method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
           const body = await readJsonBody(req);
-          const result = parts[4] === "evaluate" ? await engine.evaluateBakeoff(swarmId, body)
-            : engine.applyBakeoffWinner(swarmId, body.attempt_id);
+          const result = parts[4] === "evaluate" ? { report: await engine.evaluateBakeoff(swarmId, body) }
+            : await engine.applyBakeoffWinner(swarmId, body);
           return sendJson(res, 200, result);
         }
       }
@@ -906,10 +909,11 @@ export function startServer(
           // Non-fatal if homeDir has no persisted swarms yet
         }
         const infoFile = daemonInfoPath(engine.homeDir);
+        const temporary = `${infoFile}.${crypto.randomUUID()}.tmp`;
         try {
           fs.mkdirSync(path.dirname(infoFile), { recursive: true });
           fs.writeFileSync(
-            infoFile,
+            temporary,
             `${JSON.stringify({
               pid: process.pid,
               host: bindHost,
@@ -918,8 +922,9 @@ export function startServer(
               token: authToken,
               started_at: new Date().toISOString(),
             }, null, 2)}\n`,
-            { encoding: "utf8", mode: 0o600 },
+            { encoding: "utf8", mode: 0o600, flag: "wx" },
           );
+          renameWithRetry(temporary, infoFile);
           server.on("close", () => {
             engine._isDaemonOwner = false;
             try {
@@ -933,6 +938,8 @@ export function startServer(
           });
         } catch {
           // Non-fatal if daemon registration file fails
+        } finally {
+          try { fs.rmSync(temporary, { force: true }); } catch { /* Daemon can still serve requests. */ }
         }
       }
 

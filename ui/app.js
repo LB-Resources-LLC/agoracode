@@ -44,7 +44,7 @@
       label: "Brutal AI · Kimi K3.1 Pro",
       model: "kimi-k3.1-pro-uncensored",
       base_url: "https://xfield.cloud.brutal.ai/api/v1",
-      api_key_env: "CROSS_SWARM_PROVIDER_BRUTAL_API_KEY",
+      api_key_env: "CROSS_SWARM_PROVIDER_BRUTAL_KIMI_API_KEY",
     },
     ollama: {
       type: "openai",
@@ -108,7 +108,7 @@
   const SECRET_VALUE_HINT_RE = /^(?:sk-|sk_|gsk_|xai-|AIza|ghp_|gho_|glpat-|Bearer\s)/i;
 
   const app = {
-    meta: { providers: {}, catalog: [], patterns: [], homeDir: "" },
+    meta: { providers: {}, catalog: [], patterns: [], homeDir: "", worker_mcp_profiles: [] },
     swarms: [],
     activeSwarmId: null,
     snapshot: null,
@@ -135,11 +135,28 @@
     lastSwarmSelectSig: "",
     globalAlerts: [],
 
-    // Members state
+    // Sealed / Blind / Bake-Off state
+    blindModeBySwarm: new Map(),
+    pendingReveal: false,
+    revealingSwarm: false,
+    bakeoffReport: null,
+    bakeoffReportSwarmId: null,
+    bakeoffReportAnonymized: null,
+    bakeoffLoading: false,
+    bakeoffEvaluating: false,
+    bakeoffExpandedDiffs: new Set(),
+    pendingApplyKey: null,
+    pendingApplyTimer: null,
+
+    // Members & GC state
     showKilled: false,
     expandedLogs: new Set(),
     pendingKills: new Map(),
     addDrawerOpen: false,
+    addMemberAllowMcp: new Set(),
+    gcDrawerOpen: false,
+    gcRunning: false,
+    gcLastResult: null,
 
     // Graph state
     graphMounted: false,
@@ -154,6 +171,7 @@
 
     // New Swarm modal state
     modalOpen: false,
+    launchMode: "standard",
     selectedPatternId: "maker_breaker",
     modalLineup: [],
     lastFocusBeforeModal: null,
@@ -223,9 +241,11 @@
     // Overview
     overviewHero: $("overview-hero"),
     overviewAlerts: $("overview-alerts"),
+    overviewBakeoff: $("overview-bakeoff"),
     overviewWorkers: $("overview-workers-section"),
     overviewThreads: $("overview-threads-section"),
     overviewComposerCard: $("overview-composer-card"),
+    overviewSealedHint: $("overview-sealed-hint"),
     overviewMentionChips: $("overview-mention-chips"),
     overviewComposerInput: $("overview-composer-input"),
     overviewComposerSend: $("overview-composer-send"),
@@ -238,27 +258,40 @@
     boardChannelSelect: $("board-channel-select"),
     boardMemberFilters: $("board-member-filters"),
     boardClearFilters: $("board-clear-filters"),
+    boardBlindBtn: $("board-blind-btn"),
+    boardRevealBtn: $("board-reveal-btn"),
     boardFollowBtn: $("board-follow-btn"),
     boardFeed: $("board-feed"),
     btnJumpLatest: $("btn-jump-latest"),
     jumpLatestLabel: $("jump-latest-label"),
+    boardSealedHint: $("board-sealed-hint"),
     boardMentionChips: $("board-mention-chips"),
     boardTargetChannel: $("board-target-channel"),
     boardComposerInput: $("board-composer-input"),
     boardComposerSend: $("board-composer-send"),
 
-    // Members
+    // Members & GC
     membersSummaryCount: $("members-summary-count"),
     toggleShowKilled: $("toggle-show-killed"),
     killedCountLabel: $("killed-count-label"),
+    btnToggleGc: $("btn-toggle-gc"),
+    gcDrawer: $("gc-drawer"),
+    btnCloseGc: $("btn-close-gc"),
+    gcScope: $("gc-scope"),
+    gcForce: $("gc-force"),
+    btnRunGc: $("btn-run-gc"),
+    gcResults: $("gc-results"),
     btnToggleAddMember: $("btn-toggle-add-member"),
     addMemberDrawer: $("add-member-drawer"),
     btnCloseAddMember: $("btn-close-add-member"),
     addMemberName: $("add-member-name"),
     addMemberRoute: $("add-member-route"),
+    addMemberRouteHint: $("add-member-route-hint"),
     addMemberRole: $("add-member-role"),
     addMemberMode: $("add-member-mode"),
     addMemberIsolation: $("add-member-isolation"),
+    addMemberMcpField: $("add-member-mcp-field"),
+    addMemberMcpList: $("add-member-mcp-list"),
     addMemberBrief: $("add-member-brief"),
     addMemberWake: $("add-member-wake"),
     btnSubmitAddMember: $("btn-submit-add-member"),
@@ -283,6 +316,9 @@
     modalCancelBtn: $("modal-cancel-btn"),
     modalLaunchBtn: $("modal-launch-btn"),
     newSwarmForm: $("new-swarm-form"),
+    launchModeTabs: $("launch-mode-tabs"),
+    launchModeBanner: $("launch-mode-banner"),
+    modalPatternSection: $("modal-pattern-section"),
     presetGrid: $("preset-grid"),
     btnAutoRecommend: $("btn-auto-recommend"),
     recommendRationale: $("recommend-rationale"),
@@ -291,10 +327,19 @@
     newSwarmCwd: $("new-swarm-cwd"),
     newSwarmRounds: $("new-swarm-rounds"),
     newSwarmConcurrent: $("new-swarm-concurrent"),
+    newSwarmBudget: $("new-swarm-budget"),
+    newSwarmFailover: $("new-swarm-failover"),
+    modalBakeoffSection: $("modal-bakeoff-section"),
+    newSwarmCheckCmd: $("new-swarm-check-cmd"),
+    newSwarmAdvCmd: $("new-swarm-adv-cmd"),
+    newSwarmFrozenPaths: $("new-swarm-frozen-paths"),
+    newSwarmEvidenceTimeout: $("new-swarm-evidence-timeout"),
+    newSwarmInitialBrief: $("new-swarm-initial-brief"),
     newSwarmUseMock: $("new-swarm-use-mock"),
     newSwarmAutostart: $("new-swarm-autostart"),
     newSwarmCompactPacket: $("new-swarm-compact-packet"),
     lineupCountBadge: $("lineup-count-badge"),
+    lineupGuardrailNote: $("lineup-guardrail-note"),
     btnAddLineupRow: $("btn-add-lineup-row"),
     lineupList: $("lineup-list"),
 
@@ -563,6 +608,219 @@
     return Object.values(state?.members || {})
       .filter((m) => m.name !== "coordinator" && m.provider !== "human")
       .reduce((sum, m) => sum + (Number(m.board_turns ?? m.turns) || 0), 0);
+  }
+
+  function expectedApiKeyEnv(providerId) {
+    return `CROSS_SWARM_PROVIDER_${String(providerId || "").toUpperCase().replace(/-/g, "_")}_API_KEY`;
+  }
+
+  function getProviderCapabilities(providerId) {
+    const key = String(providerId || "").toLowerCase();
+    const probe = app.meta.providers?.[providerId] || app.meta.providers?.[key];
+    if (probe?.capabilities && typeof probe.capabilities === "object") {
+      return {
+        chat_only: Boolean(probe.capabilities.chat_only),
+        write_cli: Boolean(probe.capabilities.write_cli),
+        worktree: Boolean(probe.capabilities.worktree),
+        bakeoff_eligible: Boolean(probe.capabilities.bakeoff_eligible),
+        failover_eligible: Boolean(probe.capabilities.failover_eligible),
+        mcp_profiles: Boolean(probe.capabilities.mcp_profiles),
+      };
+    }
+    const configured = (app.configuredProviders || []).find(
+      (c) => String(c.id || "").toLowerCase() === key,
+    );
+    if (configured) {
+      if (configured.type === "openai") {
+        return {
+          chat_only: true,
+          write_cli: false,
+          worktree: false,
+          bakeoff_eligible: false,
+          failover_eligible: false,
+          mcp_profiles: false,
+        };
+      }
+      const isWriteCli = configured.mode !== "read";
+      return {
+        chat_only: false,
+        write_cli: isWriteCli,
+        worktree: true,
+        bakeoff_eligible: isWriteCli,
+        failover_eligible: false,
+        mcp_profiles: false,
+      };
+    }
+    if (key === "human") {
+      return {
+        chat_only: true,
+        write_cli: false,
+        worktree: false,
+        bakeoff_eligible: false,
+        failover_eligible: false,
+        mcp_profiles: false,
+      };
+    }
+    return {
+      chat_only: false,
+      write_cli: true,
+      worktree: true,
+      bakeoff_eligible: true,
+      failover_eligible: key !== "mock",
+      mcp_profiles: key === "claude" || key === "codex",
+    };
+  }
+
+  function isChatOnlyProvider(providerId) {
+    return getProviderCapabilities(providerId).chat_only;
+  }
+
+  function supportsMcpProfiles(providerId) {
+    return getProviderCapabilities(providerId).mcp_profiles;
+  }
+
+  function isBakeoffEligibleProvider(providerId) {
+    return getProviderCapabilities(providerId).bakeoff_eligible;
+  }
+
+  function getConfiguredProviderEntry(providerId) {
+    const key = String(providerId || "").toLowerCase();
+    return (app.configuredProviders || []).find(
+      (c) => String(c.id || "").toLowerCase() === key,
+    ) || null;
+  }
+
+  function renderCapabilityBadgesHtml(providerId) {
+    const caps = getProviderCapabilities(providerId);
+    const pills = [];
+    if (caps.chat_only) {
+      pills.push('<span class="pill pill-cap-chat" title="Chat-only HTTP API: read mode & inherit workspace only">Chat-Only</span>');
+    } else if (caps.write_cli) {
+      pills.push('<span class="pill pill-cap-write" title="Full tool-calling coding CLI">Write CLI</span>');
+    } else {
+      pills.push('<span class="pill pill-cap-read" title="Read-only CLI">Read CLI</span>');
+    }
+    if (caps.bakeoff_eligible) {
+      pills.push('<span class="pill pill-cap-bakeoff" title="Eligible for Worktree Bake-Off tournaments">Bake-Off Ready</span>');
+    }
+    if (caps.mcp_profiles) {
+      pills.push('<span class="pill pill-cap-mcp" title="Supports opt-in worker-mcp.json profiles">MCP Profiles</span>');
+    }
+    return pills.join("");
+  }
+
+  function renderMcpCheckboxesHtml({ provider, mode, selected = [], contextAttr = "" }) {
+    if (!supportsMcpProfiles(provider)) {
+      return `<span class="mcp-disabled-note">Worker MCP disabled for ${escapeHtml(providerMeta(provider).short)} (Claude / Codex only)</span>`;
+    }
+    const profiles = Array.isArray(app.meta.worker_mcp_profiles)
+      ? app.meta.worker_mcp_profiles
+      : [];
+    if (profiles.length === 0) {
+      return '<span class="mcp-disabled-note">No profiles defined in <code class="inline-code">~/.cross-swarm/worker-mcp.json</code></span>';
+    }
+    const selectedSet = new Set(Array.isArray(selected) ? selected : []);
+    return profiles
+      .map((p) => {
+        const id = String(p.id || "");
+        const readSafe = Boolean(p.read_safe);
+        const disabled = mode === "read" && !readSafe;
+        const checked = !disabled && selectedSet.has(id);
+        const title = disabled
+          ? `Profile "${id}" has read_safe: false and requires write mode`
+          : readSafe
+            ? `Read-safe MCP profile "${id}"`
+            : `Write-mode MCP profile "${id}"`;
+        return `<label class="mcp-chip-check${disabled ? " is-disabled" : ""}" title="${escapeHtml(title)}">
+          <input type="checkbox" value="${escapeHtml(id)}" ${contextAttr}${checked ? " checked" : ""}${disabled ? " disabled" : ""} />
+          <span>${escapeHtml(id)}</span>
+          <span class="pill">${readSafe ? "read-safe" : "write-only"}</span>
+        </label>`;
+      })
+      .join("");
+  }
+
+  function isBlindCapable(state = app.snapshot?.state) {
+    return Boolean(state && (state.phase || state.bakeoff));
+  }
+
+  function isBlindModeActive(state = app.snapshot?.state) {
+    if (!isBlindCapable(state)) return false;
+    const saved = app.blindModeBySwarm.get(state.id);
+    if (saved !== undefined) return Boolean(saved);
+    return Boolean(state.bakeoff);
+  }
+
+  function stableBlindHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function buildBlindIdentityMap(state) {
+    const toBlind = new Map();
+    const toReal = new Map();
+    if (!state?.members) return { toBlind, toReal };
+    const workers = Object.values(state.members)
+      .filter((m) => m && m.name !== "coordinator" && m.provider !== "human")
+      .map((m) => m.name)
+      .sort((a, b) => {
+        const ha = stableBlindHash(`${state.id || ""}:${a}`);
+        const hb = stableBlindHash(`${state.id || ""}:${b}`);
+        return ha - hb || a.localeCompare(b);
+      });
+    workers.forEach((name, idx) => {
+      const alias = `Candidate ${idx + 1}`;
+      toBlind.set(name, alias);
+      toReal.set(alias, name);
+    });
+    return { toBlind, toReal };
+  }
+
+  function displayMemberName(name, state, blindMap) {
+    if (!blindMap || !isBlindModeActive(state)) return name;
+    return blindMap.toBlind.get(name) || name;
+  }
+
+  function maskTextForBlind(text, blindMap) {
+    let out = String(text || "");
+    if (!blindMap || blindMap.toBlind.size === 0) return out;
+    const names = [...blindMap.toBlind.keys()].sort((a, b) => b.length - a.length);
+    for (const real of names) {
+      const alias = blindMap.toBlind.get(real);
+      const escaped = real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(^|[^A-Za-z0-9_@])@${escaped}(?![A-Za-z0-9_-])`, "gi");
+      out = out.replace(re, `$1@${alias}`);
+    }
+    return out;
+  }
+
+  function formatDiffHtml(patchText) {
+    const lines = String(patchText || "").split(/\r?\n/);
+    return lines
+      .map((line) => {
+        const esc = escapeHtml(line);
+        let cls = "";
+        if (line.startsWith("+") && !line.startsWith("+++")) {
+          cls = " diff-line-add";
+        } else if (line.startsWith("-") && !line.startsWith("---")) {
+          cls = " diff-line-del";
+        } else if (line.startsWith("@@") || line.startsWith("diff --git")) {
+          cls = " diff-line-hunk";
+        }
+        return `<span class="diff-line${cls}">${esc || " "}</span>`;
+      })
+      .join("");
+  }
+
+  function parseFrozenPathsInput(raw) {
+    return String(raw || "")
+      .split(/[\r\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
   }
 
   function showToast(message, kind = "info", durationMs = 4200) {
@@ -854,11 +1112,31 @@
       events: Array.isArray(snap.events) ? snap.events : [],
       providerTotals:
         snap.providerTotals || computeProviderTotalsClient(snap.state),
+      idle: snap.idle !== undefined ? Boolean(snap.idle) : true,
+      queue_length: Number(snap.queue_length) || 0,
+      bakeoff_report: snap.bakeoff_report ?? null,
     };
     app.rawStale = true;
+    if (snap.state?.phase !== "sealed") {
+      app.pendingReveal = false;
+    }
 
     if (sameSwarm && app.snapshot.head > prevHead && !app.followLatest) {
       app.unseenCount += app.snapshot.head - prevHead;
+    }
+
+    if (snap.state?.bakeoff) {
+      const blind = isBlindModeActive(snap.state);
+      if (
+        app.bakeoffReportSwarmId !== snap.state.id ||
+        app.bakeoffReportAnonymized !== blind
+      ) {
+        void fetchBakeoffReport(snap.state.id, blind, false);
+      }
+    } else {
+      app.bakeoffReport = null;
+      app.bakeoffReportSwarmId = null;
+      app.bakeoffReportAnonymized = null;
     }
 
     syncSwarmSummaryFromState(app.snapshot.state, app.snapshot.head);
@@ -891,6 +1169,13 @@
     }
     if (payload.state) app.snapshot.state = payload.state;
     if (payload.graph) app.snapshot.graph = payload.graph;
+    if (payload.idle !== undefined) app.snapshot.idle = Boolean(payload.idle);
+    if (payload.queue_length !== undefined) {
+      app.snapshot.queue_length = Number(payload.queue_length) || 0;
+    }
+    if (payload.bakeoff_report !== undefined) {
+      app.snapshot.bakeoff_report = payload.bakeoff_report;
+    }
     app.snapshot.providerTotals =
       payload.providerTotals || computeProviderTotalsClient(app.snapshot.state);
     app.rawStale = true;
@@ -912,6 +1197,10 @@
       app.snapshot.state = payload.state;
     } else if (payload.member?.name && app.snapshot.state?.members) {
       app.snapshot.state.members[payload.member.name] = payload.member;
+    }
+    if (payload.idle !== undefined) app.snapshot.idle = Boolean(payload.idle);
+    if (payload.queue_length !== undefined) {
+      app.snapshot.queue_length = Number(payload.queue_length) || 0;
     }
     app.snapshot.providerTotals =
       payload.providerTotals || computeProviderTotalsClient(app.snapshot.state);
@@ -1013,6 +1302,16 @@
     } else if (payload.status && app.snapshot.state) {
       app.snapshot.state.status = payload.status;
     }
+    if (payload.idle !== undefined) app.snapshot.idle = Boolean(payload.idle);
+    if (payload.queue_length !== undefined) {
+      app.snapshot.queue_length = Number(payload.queue_length) || 0;
+    }
+    if (payload.bakeoff_report !== undefined) {
+      app.snapshot.bakeoff_report = payload.bakeoff_report;
+    }
+    if (app.snapshot.state?.phase !== "sealed") {
+      app.pendingReveal = false;
+    }
     if (payload.reason === "max_rounds_reached") {
       showToast("Swarm paused auto-wake: max_rounds reached. Post a follow-up or click +12 Rounds to continue.", "warn", 6500);
     }
@@ -1025,6 +1324,7 @@
     renderUsageStrip();
     renderTabBadges();
     renderOverview();
+    renderBoard(false);
     renderMembers();
     updateGraphView();
   }
@@ -1055,6 +1355,9 @@
       title: state.title,
       status: state.status,
       pattern: state.pattern,
+      phase: state.phase ?? null,
+      bakeoff: Boolean(state.bakeoff),
+      idle: app.snapshot?.idle ?? existing?.idle ?? true,
       cwd: state.cwd,
       member_count: Object.keys(state.members || {}).length,
       post_count: head ?? existing?.post_count ?? 0,
@@ -1087,7 +1390,7 @@
     const sig =
       `${app.activeSwarmId || ""}|` +
       app.swarms
-        .map((s) => `${s.id}:${s.title}:${s.status}:${s.alert_count || 0}`)
+        .map((s) => `${s.id}:${s.title}:${s.status}:${s.phase || ""}:${s.bakeoff ? 1 : 0}:${s.alert_count || 0}`)
         .join(";");
     if (sig === app.lastSwarmSelectSig) return;
     app.lastSwarmSelectSig = sig;
@@ -1096,7 +1399,8 @@
       .map((s) => {
         const selected = s.id === app.activeSwarmId ? " selected" : "";
         const alertPrefix = s.alert_count > 0 ? "⚠ " : "";
-        const label = `${alertPrefix}${s.title || s.id} (${s.status || "idle"})`;
+        const modeTag = s.bakeoff ? "[Bake-Off] " : s.phase === "sealed" ? "[Sealed] " : "";
+        const label = `${alertPrefix}${modeTag}${s.title || s.id} (${s.status || "idle"})`;
         return `<option value="${escapeHtml(s.id)}"${selected}>${escapeHtml(label)}</option>`;
       })
       .join("");
@@ -1324,12 +1628,426 @@
   }
 
   // --------------------------------------------------------------------------
+  // Sealed / Blind / Bake-Off / Stall Actions
+  // --------------------------------------------------------------------------
+  function toggleBlindMode() {
+    const state = app.snapshot?.state;
+    if (!isBlindCapable(state)) return;
+    const next = !isBlindModeActive(state);
+    app.blindModeBySwarm.set(state.id, next);
+    app.lastChipSig = "";
+    app.lastFilterSig = "";
+    app.bakeoffExpandedDiffs.clear();
+    if (app.pendingApplyTimer) {
+      clearTimeout(app.pendingApplyTimer);
+      app.pendingApplyTimer = null;
+    }
+    app.pendingApplyKey = null;
+    renderOverview();
+    renderBoard(false);
+    updateGraphView();
+    if (state.bakeoff) {
+      void fetchBakeoffReport(state.id, next, false);
+    }
+  }
+
+  async function revealActiveSwarm() {
+    if (!app.activeSwarmId || app.revealingSwarm) return;
+    const targetId = app.activeSwarmId;
+    app.revealingSwarm = true;
+    renderOverview();
+    try {
+      await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}/reveal`, {
+        method: "POST",
+        body: { caller: "coordinator" },
+      });
+      app.pendingReveal = false;
+      showToast("Swarm revealed — hidden peer posts unsealed and queued wakeups drained.", "ok");
+      const snap = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}`);
+      if (app.activeSwarmId === targetId && snap) {
+        applyFullSnapshot(snap);
+      }
+      await refreshSwarmList();
+    } catch (err) {
+      showToast(`Failed to reveal swarm: ${err.message}`, "error");
+    } finally {
+      app.revealingSwarm = false;
+      renderOverview();
+      renderBoard(false);
+    }
+  }
+
+  async function retryStalledQueue() {
+    if (!app.activeSwarmId) return;
+    const targetId = app.activeSwarmId;
+    const state = app.snapshot?.state;
+    try {
+      const errored = Object.values(state?.members || {}).filter(
+        (m) => m && m.name !== "coordinator" && !m.killed && (m.status === "error" || m.last_error),
+      );
+      for (const m of errored) {
+        await apiFetch(
+          `./api/swarms/${encodeURIComponent(targetId)}/members/${encodeURIComponent(m.name)}`,
+          { method: "PATCH", body: { action: "retry" } },
+        ).catch(() => {});
+      }
+      await apiFetch(
+        `./api/swarms/${encodeURIComponent(targetId)}/control`,
+        { method: "POST", body: { action: "resume" } },
+      );
+      showToast("Retried stalled queue.", "ok");
+      const snap = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}`);
+      if (app.activeSwarmId === targetId && snap) {
+        applyFullSnapshot(snap);
+      }
+    } catch (err) {
+      showToast(`Retry failed: ${err.message}`, "error");
+    }
+  }
+
+  async function fetchBakeoffReport(swarmId, anonymize = true, showErrorToast = false) {
+    if (!swarmId) return;
+    app.bakeoffLoading = true;
+    renderBakeoffPanel();
+    try {
+      const data = await apiFetch(
+        `./api/swarms/${encodeURIComponent(swarmId)}/bakeoff?anonymize=${anonymize ? "true" : "false"}`,
+      );
+      if (app.activeSwarmId === swarmId) {
+        app.bakeoffReport = data?.report ?? data ?? null;
+        app.bakeoffReportSwarmId = swarmId;
+        app.bakeoffReportAnonymized = Boolean(anonymize);
+      }
+    } catch (err) {
+      if (showErrorToast) {
+        showToast(`Failed to load Bake-Off report: ${err.message}`, "error");
+      }
+    } finally {
+      app.bakeoffLoading = false;
+      renderBakeoffPanel();
+    }
+  }
+
+  async function handleEvaluateBakeoff() {
+    if (!app.activeSwarmId || app.bakeoffEvaluating) return;
+    const targetId = app.activeSwarmId;
+    app.bakeoffEvaluating = true;
+    renderBakeoffPanel();
+    try {
+      await apiFetch(
+        `./api/swarms/${encodeURIComponent(targetId)}/bakeoff/evaluate`,
+        { method: "POST", body: {} },
+      );
+      showToast("Bake-Off clean-room evaluation complete.", "ok");
+      const blind = isBlindModeActive(app.snapshot?.state);
+      await fetchBakeoffReport(targetId, blind, true);
+      const snap = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}`);
+      if (app.activeSwarmId === targetId && snap) {
+        applyFullSnapshot(snap);
+      }
+    } catch (err) {
+      showToast(`Bake-Off evaluation failed: ${err.message}`, "error");
+    } finally {
+      app.bakeoffEvaluating = false;
+      renderBakeoffPanel();
+    }
+  }
+
+  async function handleApplyBakeoffCandidate(candKey) {
+    if (!app.activeSwarmId || !candKey) return;
+    const report = app.bakeoffReport;
+    const candidates = Array.isArray(report?.candidates) ? report.candidates : [];
+    const candidate = candidates.find(
+      (c, i) => String(c.blind_token || c.attempt_id || i) === String(candKey),
+    );
+    if (!candidate) return;
+
+    if (app.pendingApplyKey !== candKey) {
+      if (app.pendingApplyTimer) clearTimeout(app.pendingApplyTimer);
+      app.pendingApplyKey = candKey;
+      app.pendingApplyTimer = setTimeout(() => {
+        app.pendingApplyKey = null;
+        app.pendingApplyTimer = null;
+        renderBakeoffPanel();
+      }, 6000);
+      renderBakeoffPanel();
+      return;
+    }
+
+    if (app.pendingApplyTimer) {
+      clearTimeout(app.pendingApplyTimer);
+      app.pendingApplyTimer = null;
+    }
+    app.pendingApplyKey = null;
+
+    const targetId = app.activeSwarmId;
+    const blind = isBlindModeActive(app.snapshot?.state);
+    const body = blind
+      ? { blind_token: candidate.blind_token }
+      : candidate.attempt_id
+        ? { attempt_id: candidate.attempt_id }
+        : { blind_token: candidate.blind_token };
+
+    try {
+      const res = await apiFetch(
+        `./api/swarms/${encodeURIComponent(targetId)}/bakeoff/apply`,
+        { method: "POST", body },
+      );
+      showToast("Verified winning patch applied cleanly to main checkout!", "ok");
+      if (res?.report) {
+        app.bakeoffReport = res.report;
+      } else {
+        await fetchBakeoffReport(targetId, isBlindModeActive(app.snapshot?.state), false);
+      }
+      const snap = await apiFetch(`./api/swarms/${encodeURIComponent(targetId)}`);
+      if (app.activeSwarmId === targetId && snap) {
+        applyFullSnapshot(snap);
+      }
+    } catch (err) {
+      showToast(`Apply winner failed: ${err.message}`, "error");
+      renderBakeoffPanel();
+    }
+  }
+
+  function renderBakeoffPanel() {
+    if (!dom.overviewBakeoff) return;
+    const state = app.snapshot?.state;
+    if (!state?.bakeoff) {
+      dom.overviewBakeoff.innerHTML = "";
+      return;
+    }
+
+    const blind = isBlindModeActive(state);
+    const report =
+      app.bakeoffReportSwarmId === state.id && app.bakeoffReport
+        ? app.bakeoffReport
+        : app.snapshot?.bakeoff_report || null;
+    const candidates = Array.isArray(report?.candidates) ? report.candidates : [];
+    const anyEvaluated =
+      candidates.some((c) => Boolean(c.check_result)) ||
+      typeof report?.tripwire_clean === "boolean";
+    const reportTripwireFail = report?.tripwire_clean === false;
+    const reportTripwireClean = report?.tripwire_clean === true;
+    const anyTripwireFail =
+      reportTripwireFail ||
+      candidates.some(
+        (c) => c.check_result && c.check_result.tripwire_clean === false,
+      );
+    const allTripwireClean =
+      !anyTripwireFail &&
+      (reportTripwireClean ||
+        (candidates.length > 0 &&
+          candidates.every((c) => c.check_result?.tripwire_clean === true)));
+    const tripwirePill = anyTripwireFail
+      ? '<span class="pill pill-verdict-fail" title="Main checkout changed during tournament">Tripwire Breached</span>'
+      : allTripwireClean
+        ? '<span class="pill pill-verdict-pass" title="Main checkout remained clean throughout evaluation">Tripwire Clean</span>'
+        : '<span class="pill pill-verdict-pending">Tripwire Pending</span>';
+
+    const baseSha = report?.base_sha || state.base_sha || "";
+    const applied = Boolean(report?.applied);
+    const evalDisabled =
+      app.bakeoffEvaluating || applied || app.snapshot?.idle === false;
+
+    const warningHtml = report?.warning
+      ? `<div class="alert-banner" data-level="warn" style="margin-bottom:10px">
+          <div class="alert-content">
+            <span class="alert-title">Bake-Off Warning</span>
+            <span class="alert-detail">${escapeHtml(report.warning)}</span>
+          </div>
+        </div>`
+      : "";
+
+    const appliedHtml = applied
+      ? `<div class="alert-banner" data-level="ok" style="margin-bottom:10px">
+          <div class="alert-content">
+            <span class="alert-title">Winner Applied</span>
+            <span class="alert-detail">${
+              typeof report.applied === "string"
+                ? `Applied winning attempt ${escapeHtml(report.applied)} to main checkout.`
+                : "Verified winning candidate patch applied to main checkout."
+            }</span>
+          </div>
+        </div>`
+      : "";
+
+    const bodyHtml =
+      app.bakeoffLoading && candidates.length === 0
+        ? '<div class="hint-text">Loading Bake-Off report…</div>'
+        : candidates.length === 0
+          ? '<div class="hint-text">No contestants reported yet. Wait for contestants to finish, then click Evaluate.</div>'
+          : `<div class="bakeoff-candidates-list">${candidates
+              .map((c, idx) => {
+                const candKey = String(c.blind_token || c.attempt_id || idx);
+                const check = c.check_result || null;
+                const verdict = check?.verdict || "pending";
+                const verdictClass =
+                  verdict === "pass"
+                    ? "pill-verdict-pass"
+                    : verdict === "rejected_test_tamper"
+                      ? "pill-verdict-tamper"
+                      : verdict === "fail"
+                        ? "pill-verdict-fail"
+                        : "pill-verdict-pending";
+                const verdictLabel =
+                  verdict === "pass"
+                    ? "PASS"
+                    : verdict === "rejected_test_tamper"
+                      ? "TAMPER REJECTED"
+                      : verdict === "fail"
+                        ? "FAIL"
+                        : "NOT EVALUATED";
+
+                const titleLabel = blind
+                  ? c.candidate || `Candidate ${idx + 1}`
+                  : c.member || c.candidate || c.attempt_id || `Candidate ${idx + 1}`;
+                const attemptTag =
+                  !blind && c.attempt_id
+                    ? `<span class="pill mono-pill">${escapeHtml(c.attempt_id.slice(0, 10))}</span>`
+                    : "";
+
+                const lineage = c.lineage || null;
+                const mixedModel = Boolean(c.mixed_model || lineage?.mixed_model);
+                const lineageHtml =
+                  !blind && lineage
+                    ? `<span class="pill pill-provider" data-provider="${escapeHtml(lineage.provider || "mock")}"${providerStyleAttr(lineage.provider || "mock")}>${escapeHtml(lineage.provider || "?")} · ${escapeHtml(lineage.model || "default")}${lineage.effort ? ` · ${escapeHtml(lineage.effort)}` : ""}</span>`
+                    : "";
+                const failoverTitle =
+                  lineage?.failover && typeof lineage.failover === "object"
+                    ? `Failover from ${lineage.failover.from_provider || "?"}/${lineage.failover.from_model || "?"} (${lineage.failover.reason || "error"})`
+                    : "Failover occurred during this attempt";
+                const failoverPill =
+                  !blind && lineage?.failover
+                    ? `<span class="pill pill-status-paused" title="${escapeHtml(failoverTitle)}">Failover</span>`
+                    : "";
+                const mixedModelPill = mixedModel
+                  ? '<span class="pill pill-status-paused" title="Model changed mid-attempt (failover or switch)">⚠ Mixed Model</span>'
+                  : "";
+
+                const evEntries = check?.evidence && typeof check.evidence === "object"
+                  ? Object.entries(check.evidence)
+                  : [];
+                const evidencePills = evEntries
+                  .map(([k, v]) => {
+                    const evVerdict = String(v?.verdict || "n/a");
+                    const cls =
+                      evVerdict === "pass"
+                        ? "pill-verdict-pass"
+                        : evVerdict === "fail" || evVerdict === "rejected_test_tamper"
+                          ? "pill-verdict-fail"
+                          : "pill-verdict-pending";
+                    return `<span class="pill ${cls}">${escapeHtml(k)}: ${escapeHtml(evVerdict)}</span>`;
+                  })
+                  .join("");
+
+                const patchVerifiedPill = c.patch_verified
+                  ? '<span class="pill pill-verdict-pass">Patch Verified</span>'
+                  : "";
+                const exitMeta =
+                  check && check.exit_code !== null && check.exit_code !== undefined
+                    ? `<span class="hint-text">exit ${escapeHtml(String(check.exit_code))} · ${escapeHtml(formatDuration(check.wall_ms || 0))}</span>`
+                    : check?.wall_ms
+                      ? `<span class="hint-text">${escapeHtml(formatDuration(check.wall_ms))}</span>`
+                      : "";
+
+                const diffStat = c.diff_stat || check?.diff_stat || "";
+                const hasPatch = typeof c.patch === "string" && c.patch.length > 0;
+                const isDiffOpen = app.bakeoffExpandedDiffs.has(candKey);
+                const canApply =
+                  !applied &&
+                  !anyTripwireFail &&
+                  verdict === "pass" &&
+                  Boolean(c.patch_verified) &&
+                  (reportTripwireClean || check?.tripwire_clean === true) &&
+                  Boolean(blind ? c.blind_token : (c.attempt_id || c.blind_token));
+                const confirmingApply = app.pendingApplyKey === candKey;
+
+                return `<div class="bakeoff-candidate-card" data-verdict="${escapeHtml(verdict)}">
+                  <div class="bakeoff-candidate-head">
+                    <div class="bakeoff-candidate-id">
+                      <span class="bakeoff-candidate-name">${escapeHtml(titleLabel)}</span>
+                      ${attemptTag}
+                      ${lineageHtml}
+                      ${failoverPill}
+                      ${mixedModelPill}
+                      <span class="pill ${verdictClass}">${escapeHtml(verdictLabel)}</span>
+                      ${patchVerifiedPill}
+                    </div>
+                    <div class="bakeoff-candidate-actions">
+                      ${
+                        hasPatch
+                          ? `<button type="button" class="btn btn-secondary btn-sm" data-toggle-diff="${escapeHtml(candKey)}">${isDiffOpen ? "Hide Diff" : "View Diff"}</button>`
+                          : ""
+                      }
+                      ${
+                        canApply
+                          ? `<button type="button" class="btn ${confirmingApply ? "btn-danger" : "btn-primary"} btn-sm" data-apply-candidate="${escapeHtml(candKey)}">${confirmingApply ? "Confirm Apply to Main?" : "Apply Winner"}</button>`
+                          : ""
+                      }
+                    </div>
+                  </div>
+                  <div class="bakeoff-evidence-row">
+                    ${evidencePills}
+                    ${exitMeta}
+                  </div>
+                  ${check?.error ? `<div class="member-error-box">${escapeHtml(check.error)}</div>` : ""}
+                  ${diffStat ? `<div class="bakeoff-diff-stat">${escapeHtml(diffStat)}</div>` : ""}
+                  ${
+                    hasPatch && isDiffOpen
+                      ? `<pre class="bakeoff-diff-view"><code>${formatDiffHtml(c.patch)}</code></pre>`
+                      : ""
+                  }
+                </div>`;
+              })
+              .join("")}</div>`;
+
+    dom.overviewBakeoff.innerHTML = `
+      <div class="card bakeoff-card">
+        <div class="bakeoff-header">
+          <div class="bakeoff-header-left">
+            <h2 class="section-heading">Worktree Bake-Off Console</h2>
+            ${baseSha ? `<span class="pill mono-pill" title="Pinned base commit ${escapeHtml(baseSha)}">base ${escapeHtml(baseSha.slice(0, 7))}</span>` : ""}
+            ${tripwirePill}
+            <span class="pill">${blind ? "Blind View" : "Unblinded"}</span>
+          </div>
+          <div class="bakeoff-header-actions">
+            <button type="button" class="btn btn-toggle btn-sm" data-toggle-blind="true" aria-pressed="${blind ? "true" : "false"}">${blind ? "Blind: On" : "Blind: Off"}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-refresh-bakeoff="true"${app.bakeoffLoading ? " disabled" : ""}>Refresh</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-open-gc="true">Cleanup Worktrees</button>
+            <button type="button" class="btn btn-primary btn-sm" data-evaluate-bakeoff="true"${evalDisabled ? " disabled" : ""} title="${app.snapshot?.idle === false ? "Wait for contestants to become idle before evaluating" : "Run clean-room replay verification across all candidates"}">${app.bakeoffEvaluating ? "Evaluating…" : "Evaluate"}</button>
+          </div>
+        </div>
+        ${warningHtml}
+        ${appliedHtml}
+        ${bodyHtml}
+      </div>
+    `;
+  }
+
+  function renderSealedComposerHints(state) {
+    const isSealed = state?.phase === "sealed";
+    const hintHtml = isSealed
+      ? `<span><strong>Sealed phase active:</strong> Peer posts are hidden from siblings and follow-up composer messages will not wake sealed workers until you reveal the swarm.</span>
+         <button type="button" class="btn btn-secondary btn-sm" data-request-reveal="true">Reveal Peers</button>`
+      : "";
+    if (dom.overviewSealedHint) {
+      dom.overviewSealedHint.hidden = !isSealed;
+      dom.overviewSealedHint.innerHTML = hintHtml;
+    }
+    if (dom.boardSealedHint) {
+      dom.boardSealedHint.hidden = !isSealed;
+      dom.boardSealedHint.innerHTML = hintHtml;
+    }
+  }
+
+  // --------------------------------------------------------------------------
   // TAB 1: Overview
   // --------------------------------------------------------------------------
   function renderOverview() {
     const snap = app.snapshot;
     if (!snap?.state) {
       if (dom.overviewComposerCard) dom.overviewComposerCard.hidden = true;
+      if (dom.overviewBakeoff) dom.overviewBakeoff.innerHTML = "";
       return;
     }
 
@@ -1338,30 +2056,76 @@
     const workers = Object.values(state.members || {}).filter(
       (m) => m.name !== "coordinator" && !m.killed,
     );
+    const workingCount = workers.filter((m) => m.status === "working").length;
     const turns = countWorkerTurns(state);
     const maxRounds = Math.max(1, Number(state.max_rounds) || 12);
     const pct = Math.min(100, Math.round((turns / maxRounds) * 100));
+    const blind = isBlindModeActive(state);
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
 
     // 1. Goal Hero Card
     const goalTitle = state.goal?.title || state.title || "Swarm Goal";
     const goalLine = state.goal?.line || "";
+    const phasePill =
+      state.phase === "sealed"
+        ? '<span class="pill pill-phase-sealed" title="Peer posts are isolated until Reveal">Sealed</span>'
+        : state.phase === "revealed"
+          ? '<span class="pill pill-phase-revealed" title="Peer posts have been revealed">Revealed</span>'
+          : "";
+    const bakeoffPill = state.bakeoff
+      ? '<span class="pill pill-bakeoff" title="Isolated Git Worktree Bake-Off">Bake-Off</span>'
+      : "";
+    const budgetPill = state.budget_tokens
+      ? `<span class="pill" title="Non-cached + output token budget guardrail">Budget ${escapeHtml(formatTokens(state.budget_tokens))}</span>`
+      : "";
+    const failoverPill =
+      state.failover_policy === "pause"
+        ? '<span class="pill" title="Failover policy: pause member instead of rerouting">Failover: pause</span>'
+        : "";
+
+    const revealConfirmHtml =
+      app.pendingReveal && state.phase === "sealed"
+        ? `<div class="reveal-confirm-bar">
+            <span><strong>Confirm Reveal:</strong> Unseal all peer posts so workers can read sibling output and drain queued wakeups?</span>
+            <div class="reveal-confirm-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-confirm-reveal="true"${app.revealingSwarm ? " disabled" : ""}>${app.revealingSwarm ? "Revealing…" : "Confirm Reveal"}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-cancel-reveal="true"${app.revealingSwarm ? " disabled" : ""}>Cancel</button>
+            </div>
+          </div>`
+        : "";
+
     dom.overviewHero.innerHTML = `
       <div class="hero-card">
         <div class="hero-top">
           <div class="hero-pills">
             <span class="pill pill-pattern">${escapeHtml(getPatternLabel(state.pattern))}</span>
             <span class="pill pill-status-${escapeHtml(state.status || "idle")}">${escapeHtml(state.status || "idle")}</span>
+            ${bakeoffPill}
+            ${phasePill}
             ${state.compact_packets || state.compact_packet ? '<span class="pill pill-compact" title="Compact AI-to-AI Packet Mode active">Compact Packet</span>' : ""}
+            ${budgetPill}
+            ${failoverPill}
             <span class="pill">${escapeHtml(String(workers.length))} active worker${workers.length === 1 ? "" : "s"}</span>
             <span class="pill">${escapeHtml(String(messages.length))} post${messages.length === 1 ? "" : "s"}</span>
           </div>
           <div class="hero-pills">
+            ${
+              isBlindCapable(state)
+                ? `<button type="button" class="btn btn-toggle btn-sm" data-toggle-blind="true" aria-pressed="${blind ? "true" : "false"}" title="Mask contestant names and providers across Overview, Board, and Graph">${blind ? "Blind Mode: On" : "Blind Mode: Off"}</button>`
+                : ""
+            }
+            ${
+              state.phase === "sealed"
+                ? `<button type="button" class="btn btn-primary btn-sm" data-request-reveal="true"${app.revealingSwarm ? " disabled" : ""}>Reveal Peers</button>`
+                : ""
+            }
             <button type="button" class="btn btn-secondary btn-sm" data-nav-tab="board">Open Board</button>
             <button type="button" class="btn btn-secondary btn-sm" data-nav-tab="graph">View Graph</button>
           </div>
         </div>
         <h1 class="hero-goal-title">${escapeHtml(goalTitle)}</h1>
         ${goalLine ? `<p class="hero-goal-line">${escapeHtml(goalLine)}</p>` : ""}
+        ${revealConfirmHtml}
         <div class="hero-footer">
           <span class="cwd-badge" title="${escapeHtml(state.cwd || "")}">${escapeHtml(state.cwd || "Server CWD")}</span>
           <div class="rounds-progress">
@@ -1376,11 +2140,22 @@
 
     // 2. Attention / Error / Stall Strip
     const alerts = [];
+    if (state.status === "running" && snap.idle === false && workingCount === 0 && !state.paused) {
+      const qLen = Number(snap.queue_length) || 0;
+      alerts.push({
+        level: "warn",
+        title: "Stalled wakeup queue detected",
+        detail: `${qLen > 0 ? `${qLen} queued wakeup${qLen === 1 ? "" : "s"} waiting` : "Swarm is marked non-idle"} with 0 active workers.${state.phase === "sealed" ? " Reveal peers to drain sealed queues or click Retry." : " Click Retry to drain or resume queued turns."}`,
+        stallActions: true,
+      });
+    }
+
     const errored = workers.filter((m) => m.status === "error" || m.last_error);
     for (const m of errored) {
+      const label = displayMemberName(m.name, state, blindMap);
       alerts.push({
         level: "error",
-        title: `${m.name} error`,
+        title: `${label} error`,
         detail: m.last_error || "Last turn failed.",
         actionLabel: "Inspect in Members",
         actionTab: "members",
@@ -1405,10 +2180,14 @@
           (m.tags || []).includes("stall"),
       );
     if (blockedMsg) {
+      const agentLabel = displayMemberName(blockedMsg.agent, state, blindMap);
+      const snippet = blind
+        ? maskTextForBlind(String(blockedMsg.text || ""), blindMap).slice(0, 140)
+        : String(blockedMsg.text || "").slice(0, 140);
       alerts.push({
         level: "warn",
-        title: `${blockedMsg.agent} flagged [${(blockedMsg.tags || []).join(", ")}]`,
-        detail: `Post #${blockedMsg.seq}: ${String(blockedMsg.text || "").slice(0, 140)}`,
+        title: `${agentLabel} flagged [${(blockedMsg.tags || []).join(", ")}]`,
+        detail: `Post #${blockedMsg.seq}: ${snippet}`,
         actionLabel: `Jump to #${blockedMsg.seq}`,
         actionSeq: blockedMsg.seq,
       });
@@ -1423,7 +2202,8 @@
       });
     }
     if (state.status === "completed") {
-      const closedBy = state.closed_by || latestMsg?.agent;
+      const rawClosedBy = state.closed_by || latestMsg?.agent;
+      const closedBy = rawClosedBy ? displayMemberName(rawClosedBy, state, blindMap) : "";
       const closedSeq = state.closed_seq || latestMsg?.seq;
       alerts.push({
         level: "ok",
@@ -1442,7 +2222,12 @@
       dom.overviewAlerts.innerHTML = `<div class="alerts-stack">${alerts
         .map((a) => {
           let btnHtml = "";
-          if (a.actionControl) {
+          if (a.stallActions) {
+            btnHtml = `<div class="alert-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-retry-stall="true">Retry</button>
+              ${state.phase === "sealed" ? '<button type="button" class="btn btn-secondary btn-sm" data-request-reveal="true">Reveal</button>' : ""}
+            </div>`;
+          } else if (a.actionControl) {
             btnHtml = `<button type="button" class="btn btn-secondary btn-sm" data-control-action="${escapeHtml(a.actionControl)}">${escapeHtml(a.actionLabel)}</button>`;
           } else if (a.actionSeq) {
             btnHtml = `<button type="button" class="btn btn-secondary btn-sm" data-jump-seq="${escapeHtml(String(a.actionSeq))}">${escapeHtml(a.actionLabel)}</button>`;
@@ -1460,8 +2245,16 @@
         .join("")}</div>`;
     }
 
+    // 2b. Bake-Off Console (when state.bakeoff)
+    renderBakeoffPanel();
+
     // 3. Active Workers Strip
     const sortedWorkers = [...workers].sort((a, b) => {
+      if (blind && blindMap) {
+        return displayMemberName(a.name, state, blindMap).localeCompare(
+          displayMemberName(b.name, state, blindMap),
+        );
+      }
       const rank = (m) =>
         m.status === "working" ? 0 : m.status === "error" ? 1 : 2;
       return rank(a) - rank(b) || a.name.localeCompare(b.name);
@@ -1473,13 +2266,18 @@
       dom.overviewWorkers.innerHTML = `
         <div class="card">
           <div class="card-header-row">
-            <h2 class="section-heading">Active Workers</h2>
+            <h2 class="section-heading">${blind ? "Active Contestants (Blind)" : "Active Workers"}</h2>
             <button type="button" class="btn btn-ghost btn-sm" data-nav-tab="members">Manage Roster →</button>
           </div>
           <div class="workers-strip">
             ${sortedWorkers
               .map((m) => {
                 const isWorking = m.status === "working";
+                const dispName = displayMemberName(m.name, state, blindMap);
+                const dispProv = blind ? "mock" : m.provider;
+                const dispModel = blind
+                  ? "identity masked"
+                  : `${m.model || m.provider}${m.effort ? ` · ${m.effort}` : ""}`;
                 const activityBlock = isWorking
                   ? `<div class="activity-shimmer">
                       <span class="status-dot" style="background:var(--ok)"></span>
@@ -1492,14 +2290,14 @@
                 return `<div class="worker-mini-card" data-status="${escapeHtml(m.status || "waiting")}">
                   <div class="worker-mini-head">
                     <div class="worker-identity">
-                      <span class="provider-dot" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}></span>
-                      <span class="worker-name">${escapeHtml(m.name)}</span>
-                      <span class="worker-role">${escapeHtml(m.role || "worker")}</span>
+                      <span class="provider-dot" data-provider="${escapeHtml(dispProv)}"${blind ? "" : providerStyleAttr(m.provider)}></span>
+                      <span class="worker-name">${escapeHtml(dispName)}</span>
+                      <span class="worker-role">${escapeHtml(blind ? "contestant" : (m.role || "worker"))}</span>
                     </div>
                     <span class="pill pill-status-${escapeHtml(m.status || "waiting")}">${escapeHtml(m.status || "waiting")}</span>
                   </div>
                   <div class="worker-model-line">
-                    <span>${escapeHtml(m.model || m.provider)}${m.effort ? ` · ${escapeHtml(m.effort)}` : ""}</span>
+                    <span>${escapeHtml(dispModel)}</span>
                     <span>${escapeHtml(m.mode || "write")}</span>
                   </div>
                   ${activityBlock}
@@ -1541,6 +2339,10 @@
                   (msg.mentions || []).some((mn) => memberSet.has(mn)),
               );
               const last = matchingMsgs.at(-1) || messages.at(-1);
+              const lastAuthor = last ? displayMemberName(last.agent, state, blindMap) : "";
+              const lastText = last
+                ? (blind ? maskTextForBlind(String(last.text || ""), blindMap) : String(last.text || "")).slice(0, 90)
+                : "";
               return `<div class="thread-card">
                 <div class="card-header-row" style="margin-bottom:0">
                   <h3 class="thread-title">${escapeHtml(t.title || t.id)}</h3>
@@ -1551,10 +2353,11 @@
                   ${tMembers
                     .map((name) => {
                       const mem = state.members?.[name];
-                      const prov = mem?.provider || "mock";
+                      const prov = blind ? "mock" : (mem?.provider || "mock");
+                      const dispName = displayMemberName(name, state, blindMap);
                       return `<span class="pill">
-                        <span class="provider-dot" data-provider="${escapeHtml(prov)}"${providerStyleAttr(prov)}></span>
-                        <span>${escapeHtml(name)}</span>
+                        <span class="provider-dot" data-provider="${escapeHtml(prov)}"${blind ? "" : providerStyleAttr(prov)}></span>
+                        <span>${escapeHtml(dispName)}</span>
                       </span>`;
                     })
                     .join("")}
@@ -1562,7 +2365,7 @@
                 <div class="thread-latest">
                   ${
                     last
-                      ? `<span class="thread-latest-snippet"><strong>@${escapeHtml(last.agent)}</strong>: ${escapeHtml(String(last.text || "").slice(0, 90))}</span>
+                      ? `<span class="thread-latest-snippet"><strong>@${escapeHtml(lastAuthor)}</strong>: ${escapeHtml(lastText)}</span>
                          <button type="button" class="seq-jump-pill" data-jump-seq="${escapeHtml(String(last.seq))}">#${escapeHtml(String(last.seq))}</button>`
                       : `<span class="hint-text">No posts yet.</span>`
                   }
@@ -1574,31 +2377,41 @@
       </div>
     `;
 
-    // 5. Quick Composer visibility + mention chips
+    // 5. Quick Composer visibility + sealed hints + mention chips
     if (dom.overviewComposerCard) dom.overviewComposerCard.hidden = false;
+    renderSealedComposerHints(state);
     syncMentionChips();
   }
 
   function syncMentionChips() {
     const state = app.snapshot?.state;
     if (!state) return;
+    const blind = isBlindModeActive(state);
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
     const alive = Object.values(state.members || {})
       .filter((m) => m.name !== "coordinator" && !m.killed)
-      .map((m) => ({ name: m.name, provider: m.provider }));
-    const sig = alive.map((a) => `${a.name}:${a.provider}`).join("|");
+      .map((m) => ({
+        name: m.name,
+        display: displayMemberName(m.name, state, blindMap),
+        provider: blind ? "mock" : m.provider,
+      }));
+    const sig = `${blind ? "1" : "0"}|` + alive.map((a) => `${a.name}:${a.display}:${a.provider}`).join("|");
     if (sig === app.lastChipSig) return;
     app.lastChipSig = sig;
 
-    const chipsHtml = [
-      `<button type="button" class="mention-chip-btn" data-insert-mention="@all">@all</button>`,
-      ...alive.map(
-        (m) =>
-          `<button type="button" class="mention-chip-btn" data-insert-mention="@${escapeHtml(m.name)}">
-            <span class="provider-dot" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}></span>
-            <span>@${escapeHtml(m.name)}</span>
-          </button>`,
-      ),
-    ].join("");
+    const chipsHtml = blind
+      ? `<button type="button" class="mention-chip-btn" data-insert-mention="@all">@all</button>
+         <span class="hint-text">Blind Mode active — individual @handles masked</span>`
+      : [
+          `<button type="button" class="mention-chip-btn" data-insert-mention="@all">@all</button>`,
+          ...alive.map(
+            (m) =>
+              `<button type="button" class="mention-chip-btn" data-insert-mention="@${escapeHtml(m.name)}">
+                <span class="provider-dot" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}></span>
+                <span>@${escapeHtml(m.name)}</span>
+              </button>`,
+          ),
+        ].join("");
 
     if (dom.overviewMentionChips) dom.overviewMentionChips.innerHTML = chipsHtml;
     if (dom.boardMentionChips) dom.boardMentionChips.innerHTML = chipsHtml;
@@ -1607,8 +2420,8 @@
   // --------------------------------------------------------------------------
   // TAB 2: Board (Grouped Feed, Mentions, #seq Jump, Search/Filters, Composer)
   // --------------------------------------------------------------------------
-  function formatInlineTokens(rawText, membersMap, validSeqs) {
-    let html = escapeHtml(rawText);
+  function formatInlineTokens(rawText, membersMap, validSeqs, blindMap = null) {
+    let html = escapeHtml(blindMap ? maskTextForBlind(rawText, blindMap) : rawText);
 
     // Channel mentions @#channel
     html = html.replace(
@@ -1616,6 +2429,15 @@
       (_, lead, ch) =>
         `${lead}<span class="mention-pill" data-provider="human">@#${ch}</span>`,
     );
+
+    if (blindMap) {
+      // Highlight masked @Candidate N mentions
+      html = html.replace(
+        /(^|[^A-Za-z0-9_@])@(Candidate \d+)\b/g,
+        (_, lead, alias) =>
+          `${lead}<span class="mention-pill" data-provider="mock">@${alias}</span>`,
+      );
+    }
 
     // Member & @all mentions
     html = html.replace(
@@ -1625,6 +2447,7 @@
         if (lower === "all") {
           return `${lead}<span class="mention-pill" data-provider="all">@all</span>`;
         }
+        if (blindMap) return full;
         const matchedKey = Object.keys(membersMap || {}).find(
           (k) => k.toLowerCase() === lower,
         );
@@ -1648,7 +2471,7 @@
     return html;
   }
 
-  function formatMessageBody(text, membersMap, validSeqs) {
+  function formatMessageBody(text, membersMap, validSeqs, blindMap = null) {
     const raw = String(text || "");
     // Split fenced code blocks first so their contents stay verbatim and escaped
     const fenceParts = raw.split(/(```[\s\S]*?```)/g);
@@ -1667,7 +2490,7 @@
             if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
               return `<code class="inline-code">${escapeHtml(seg.slice(1, -1))}</code>`;
             }
-            return formatInlineTokens(seg, membersMap, validSeqs);
+            return formatInlineTokens(seg, membersMap, validSeqs, blindMap);
           })
           .join("");
       })
@@ -1679,12 +2502,26 @@
     const messages = app.snapshot?.messages || [];
     if (!state) return;
 
+    const blind = isBlindModeActive(state);
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
+
+    if (dom.boardBlindBtn) {
+      dom.boardBlindBtn.hidden = !isBlindCapable(state);
+      dom.boardBlindBtn.setAttribute("aria-pressed", blind ? "true" : "false");
+      dom.boardBlindBtn.textContent = blind ? "Blind Board: On" : "Blind Board";
+    }
+    if (dom.boardRevealBtn) {
+      dom.boardRevealBtn.hidden = state.phase !== "sealed";
+      dom.boardRevealBtn.disabled = app.revealingSwarm;
+    }
+
     const channels = new Set(Object.keys(state.channels || { main: {} }));
     for (const msg of messages) {
       if (msg.channel) channels.add(msg.channel);
     }
     const members = Object.values(state.members || {});
     const sig = [
+      blind ? "1" : "0",
       [...channels].sort().join(","),
       members.map((m) => `${m.name}:${m.provider}`).join(","),
       [...app.boardMemberFilters].sort().join(","),
@@ -1706,9 +2543,11 @@
         dom.boardMemberFilters.innerHTML = members
           .map((m) => {
             const active = app.boardMemberFilters.has(m.name);
+            const dispName = displayMemberName(m.name, state, blindMap);
+            const dispProv = blind && m.name !== "coordinator" ? "mock" : m.provider;
             return `<button type="button" class="filter-chip" data-filter-member="${escapeHtml(m.name)}" aria-pressed="${active ? "true" : "false"}">
-              <span class="provider-dot" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}></span>
-              <span>${escapeHtml(m.name)}</span>
+              <span class="provider-dot" data-provider="${escapeHtml(dispProv)}"${blind && m.name !== "coordinator" ? "" : providerStyleAttr(m.provider)}></span>
+              <span>${escapeHtml(dispName)}</span>
             </button>`;
           })
           .join("");
@@ -1733,10 +2572,14 @@
     const snap = app.snapshot;
     if (!snap?.state || !dom.boardFeed) return;
 
+    const state = snap.state;
+    const blind = isBlindModeActive(state);
+    const blindMap = blind ? buildBlindIdentityMap(state) : null;
+
+    renderSealedComposerHints(state);
     syncMentionChips();
     syncBoardFilterControls();
 
-    const state = snap.state;
     const allMessages = snap.messages || [];
     const membersMap = state.members || {};
     const validSeqs = new Set(allMessages.map((m) => m.seq));
@@ -1754,7 +2597,8 @@
         if (!hitAuthor && !hitMention) return false;
       }
       if (query) {
-        const hay = `${msg.agent} #${msg.seq} ${msg.text} ${(msg.tags || []).join(" ")}`.toLowerCase();
+        const dispAgent = displayMemberName(msg.agent, state, blindMap);
+        const hay = `${dispAgent} #${msg.seq} ${msg.text} ${(msg.tags || []).join(" ")}`.toLowerCase();
         if (!hay.includes(query)) return false;
       }
       return true;
@@ -1798,11 +2642,18 @@
     dom.boardFeed.innerHTML = groups
       .map((g) => {
         const member = membersMap[g.agent];
-        const provider = member?.provider || (g.agent === "coordinator" ? "human" : "mock");
+        const isCoord = g.agent === "coordinator" || member?.provider === "human";
+        const provider =
+          blind && !isCoord
+            ? "mock"
+            : member?.provider || (g.agent === "coordinator" ? "human" : "mock");
+        const dispAuthor = displayMemberName(g.agent, state, blindMap);
         const metaStr = member
-          ? member.provider === "human"
+          ? isCoord
             ? "coordinator"
-            : `${member.model || member.provider}${member.role ? ` · ${member.role}` : ""}`
+            : blind
+              ? "blind contestant"
+              : `${member.model || member.provider}${member.role ? ` · ${member.role}` : ""}`
           : "";
 
         const itemsHtml = g.items
@@ -1830,7 +2681,7 @@
                   <span class="msg-time" title="${escapeHtml(msg.time || "")}">${escapeHtml(formatShortTime(msg.time))}</span>
                 </div>
               </div>
-              <div class="msg-body${collapsedClass}">${formatMessageBody(text, membersMap, validSeqs)}</div>
+              <div class="msg-body${collapsedClass}">${formatMessageBody(text, membersMap, validSeqs, blindMap)}</div>
               ${
                 isLong
                   ? `<button type="button" class="btn btn-ghost msg-expand-btn" data-toggle-expand="${escapeHtml(String(msg.seq))}">${isExpanded ? "Show less" : "Show more"}</button>`
@@ -1840,11 +2691,11 @@
           })
           .join("");
 
-        return `<article class="msg-group" data-provider="${escapeHtml(provider)}"${providerStyleAttr(provider)}>
+        return `<article class="msg-group" data-provider="${escapeHtml(provider)}"${blind && !isCoord ? "" : providerStyleAttr(provider)}>
           <div class="msg-group-header">
             <div class="msg-author-wrap">
-              <span class="provider-dot" data-provider="${escapeHtml(provider)}"${providerStyleAttr(provider)}></span>
-              <span class="msg-author">${escapeHtml(g.agent)}</span>
+              <span class="provider-dot" data-provider="${escapeHtml(provider)}"${blind && !isCoord ? "" : providerStyleAttr(provider)}></span>
+              <span class="msg-author">${escapeHtml(dispAuthor)}</span>
               ${metaStr ? `<span class="msg-author-meta">${escapeHtml(metaStr)}</span>` : ""}
             </div>
             ${
@@ -1958,8 +2809,15 @@
   // --------------------------------------------------------------------------
   // TAB 3: Members (Ordered Active -> Waiting -> Killed, Actions, Activity Log)
   // --------------------------------------------------------------------------
-  function buildCatalogOptionsHtml(selectedProvider, selectedModel, selectedEffort) {
-    const catalog = app.meta.catalog || [];
+  function buildCatalogOptionsHtml(
+    selectedProvider,
+    selectedModel,
+    selectedEffort,
+    { bakeoffOnly = false } = {},
+  ) {
+    const catalog = (app.meta.catalog || []).filter((item) =>
+      bakeoffOnly ? isBakeoffEligibleProvider(item.provider) : true,
+    );
     const grouped = new Map();
     let matched = false;
 
@@ -1974,7 +2832,9 @@
       .map(([prov, items]) => {
         const pInfo = providerMeta(prov);
         const avail = app.meta.providers?.[prov]?.available;
-        const groupLabel = `${pInfo.label}${avail === false ? " (offline)" : ""}`;
+        const caps = getProviderCapabilities(prov);
+        const capTag = caps.chat_only ? " · Chat-Only" : caps.bakeoff_eligible ? "" : " · Read";
+        const groupLabel = `${pInfo.label}${capTag}${avail === false ? " (offline)" : ""}`;
         const opts = items
           .map((item) => {
             const val = JSON.stringify({
@@ -1995,7 +2855,12 @@
         return `<optgroup label="${escapeHtml(groupLabel)}">${opts}</optgroup>`;
       });
 
-    if (!matched && selectedProvider && selectedModel) {
+    if (
+      !matched &&
+      selectedProvider &&
+      selectedModel &&
+      (!bakeoffOnly || isBakeoffEligibleProvider(selectedProvider))
+    ) {
       const customVal = JSON.stringify({
         provider: selectedProvider,
         model: selectedModel,
@@ -2059,6 +2924,16 @@
       dom.killedCountLabel.textContent = `(${killedCount})`;
     }
 
+    const isBakeoff = Boolean(state.bakeoff);
+    if (dom.btnToggleAddMember) {
+      dom.btnToggleAddMember.hidden = isBakeoff;
+    }
+    if (isBakeoff && app.addDrawerOpen && dom.addMemberDrawer) {
+      app.addDrawerOpen = false;
+      dom.addMemberDrawer.hidden = true;
+      dom.btnToggleAddMember?.setAttribute("aria-expanded", "false");
+    }
+
     const visible = allMembers
       .filter((m) => app.showKilled || !m.killed)
       .sort((a, b) => {
@@ -2116,6 +2991,11 @@
           ? `<span class="pill" title="${escapeHtml(m.worktree)}">worktree${m.branch ? `: ${escapeHtml(m.branch)}` : ""}</span>`
           : "";
 
+        const mcpBadge =
+          Array.isArray(m.allow_mcp) && m.allow_mcp.length > 0
+            ? `<span class="pill pill-cap-mcp" title="Allowed Worker MCP profiles">MCP: ${escapeHtml(m.allow_mcp.join(", "))}</span>`
+            : "";
+
         const retryBtn =
           m.status === "error" || m.last_error
             ? `<button type="button" class="btn btn-primary btn-sm" data-retry-member="${escapeHtml(m.name)}" title="Retry member with preserved unread messages">Retry</button>`
@@ -2124,7 +3004,7 @@
         const actionsHtml =
           !isCoord && !isKilled
             ? `<div class="member-actions">
-                <select class="select-input model-switch-select" data-switch-member="${escapeHtml(m.name)}" aria-label="Switch model for ${escapeHtml(m.name)}">
+                <select class="select-input model-switch-select" data-switch-member="${escapeHtml(m.name)}" aria-label="Switch model for ${escapeHtml(m.name)}"${isBakeoff ? ' disabled title="Model switching is locked during active Bake-Off tournaments"' : ""}>
                   ${buildCatalogOptionsHtml(m.provider, m.model, m.effort)}
                 </select>
                 ${retryBtn}
@@ -2145,6 +3025,7 @@
                 <span class="pill pill-provider" data-provider="${escapeHtml(m.provider)}"${providerStyleAttr(m.provider)}>${escapeHtml(m.provider)} · ${escapeHtml(m.model || "default")}${m.effort ? ` · ${escapeHtml(m.effort)}` : ""}</span>
                 <span class="pill">${escapeHtml(m.mode || "write")}</span>
                 ${worktreeBadge}
+                ${mcpBadge}
               </div>
             </div>
             <span class="pill pill-status-${escapeHtml(m.status || "waiting")}">${escapeHtml(m.status || "waiting")}</span>
@@ -2199,6 +3080,71 @@
       .join("");
   }
 
+  function syncAddMemberGuardrails() {
+    if (!dom.addMemberRoute) return;
+    let route = {};
+    try {
+      route = JSON.parse(dom.addMemberRoute.value || "{}");
+    } catch {
+      route = {};
+    }
+    const provider = route.provider || "codex";
+    const chatOnly = isChatOnlyProvider(provider);
+    const configuredCli = getConfiguredProviderEntry(provider);
+    const writeOnlyCli = configuredCli?.type === "cli" && configuredCli.mode === "write";
+
+    if (dom.addMemberMode) {
+      if (chatOnly) {
+        dom.addMemberMode.value = "read";
+        dom.addMemberMode.disabled = true;
+      } else if (writeOnlyCli) {
+        dom.addMemberMode.value = "write";
+        dom.addMemberMode.disabled = true;
+      } else {
+        dom.addMemberMode.disabled = false;
+      }
+    }
+    if (dom.addMemberIsolation) {
+      if (chatOnly) {
+        dom.addMemberIsolation.value = "inherit";
+        dom.addMemberIsolation.disabled = true;
+      } else {
+        dom.addMemberIsolation.disabled = false;
+      }
+    }
+
+    const mode = dom.addMemberMode?.value || "write";
+    if (!supportsMcpProfiles(provider)) {
+      app.addMemberAllowMcp.clear();
+    } else if (mode === "read") {
+      const readSafeIds = new Set(
+        (app.meta.worker_mcp_profiles || []).filter((p) => p.read_safe).map((p) => p.id),
+      );
+      for (const id of [...app.addMemberAllowMcp]) {
+        if (!readSafeIds.has(id)) app.addMemberAllowMcp.delete(id);
+      }
+    }
+
+    if (dom.addMemberRouteHint) {
+      const note = chatOnly
+        ? "Chat-only API route: locked to read mode & inherit workspace."
+        : writeOnlyCli
+          ? "Configured CLI declares mode: write (locked to write)."
+          : "";
+      dom.addMemberRouteHint.hidden = false;
+      dom.addMemberRouteHint.innerHTML = `${renderCapabilityBadgesHtml(provider)}${note ? `<span>${escapeHtml(note)}</span>` : ""}`;
+    }
+
+    if (dom.addMemberMcpList) {
+      dom.addMemberMcpList.innerHTML = renderMcpCheckboxesHtml({
+        provider,
+        mode,
+        selected: [...app.addMemberAllowMcp],
+        contextAttr: 'data-add-mcp-profile="true"',
+      });
+    }
+  }
+
   function populateAddMemberRoutes() {
     if (!dom.addMemberRoute) return;
     const defaultItem = app.meta.catalog?.[0];
@@ -2207,6 +3153,87 @@
       defaultItem?.model || "gpt-6.2-sol",
       defaultItem?.effort || "high",
     );
+    syncAddMemberGuardrails();
+  }
+
+  function renderGcResults() {
+    if (!dom.gcResults) return;
+    const res = app.gcLastResult;
+    if (!res) {
+      dom.gcResults.hidden = true;
+      dom.gcResults.innerHTML = "";
+      return;
+    }
+    const items = Array.isArray(res.results)
+      ? res.results
+      : Array.isArray(res.attempts)
+        ? res.attempts
+        : [];
+    const removedCount =
+      res.summary?.removed ?? items.filter((a) => a.removed).length;
+    const retainedCount =
+      res.summary?.retained ?? items.filter((a) => !a.removed).length;
+    const totalCount = res.summary?.total ?? items.length;
+
+    dom.gcResults.hidden = false;
+    dom.gcResults.innerHTML = `
+      <div><strong>GC complete:</strong> ${escapeHtml(String(removedCount))} reclaimed · ${escapeHtml(String(retainedCount))} retained (${escapeHtml(String(totalCount))} checked)</div>
+      ${
+        items.length > 0
+          ? `<ul class="gc-result-list">${items
+              .map(
+                (a) => `<li class="gc-result-item">
+                  <span>${escapeHtml(a.swarm_id || "")}/${escapeHtml(a.attempt_id || "")}</span>
+                  <span class="pill ${a.removed ? "pill-verdict-pass" : "pill-verdict-pending"}">${a.removed ? "removed" : escapeHtml(a.reason || "retained")}</span>
+                </li>`,
+              )
+              .join("")}</ul>`
+          : '<span class="hint-text">No managed detached worktrees needed cleanup.</span>'
+      }
+    `;
+  }
+
+  async function handleRunGc() {
+    if (app.gcRunning) return;
+    const scope = dom.gcScope?.value || "swarm";
+    const force = Boolean(dom.gcForce?.checked);
+    const body = { force };
+    if (scope === "swarm" && app.activeSwarmId) {
+      body.swarm_id = app.activeSwarmId;
+    }
+
+    app.gcRunning = true;
+    if (dom.btnRunGc) {
+      dom.btnRunGc.disabled = true;
+      dom.btnRunGc.textContent = "Running GC…";
+    }
+    try {
+      const res = await apiFetch("./api/gc", { method: "POST", body });
+      app.gcLastResult = res;
+      renderGcResults();
+      const items = Array.isArray(res?.results)
+        ? res.results
+        : Array.isArray(res?.attempts)
+          ? res.attempts
+          : [];
+      const removed = res?.summary?.removed ?? items.filter((a) => a.removed).length;
+      showToast(`Worktree GC finished: ${removed} reclaimed.`, "ok");
+      if (app.snapshot?.state?.bakeoff) {
+        void fetchBakeoffReport(
+          app.snapshot.state.id,
+          isBlindModeActive(app.snapshot.state),
+          false,
+        );
+      }
+    } catch (err) {
+      showToast(`Worktree GC failed: ${err.message}`, "error");
+    } finally {
+      app.gcRunning = false;
+      if (dom.btnRunGc) {
+        dom.btnRunGc.disabled = false;
+        dom.btnRunGc.textContent = "Run GC";
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -2232,6 +3259,7 @@
         theme: getEffectiveTheme(),
         onSelectMember: (memberName) => {
           if (!memberName) return;
+          if (isBlindModeActive(app.snapshot?.state)) return;
           switchTab("members");
           const card = dom.membersGrid?.querySelector(
             `[data-member-card="${CSS.escape(memberName)}"]`,
@@ -2259,6 +3287,62 @@
     }
   }
 
+  function buildBlindedGraphSnapshot(snap) {
+    const state = snap.state;
+    const blindMap = buildBlindIdentityMap(state);
+    const members = {};
+    for (const [key, m] of Object.entries(state.members || {})) {
+      const isCoord = key === "coordinator" || m.provider === "human";
+      const mapped = isCoord ? key : (blindMap.toBlind.get(key) || key);
+      members[mapped] = {
+        ...m,
+        name: mapped,
+        provider: isCoord ? m.provider : "mock",
+        model: isCoord ? m.model : "masked",
+        effort: isCoord ? m.effort : "",
+        role: isCoord ? m.role : "contestant",
+        worktree: isCoord ? m.worktree : null,
+        branch: isCoord ? m.branch : null,
+        failover: isCoord ? m.failover : null,
+      };
+    }
+    const messages = (snap.messages || []).map((msg) => ({
+      ...msg,
+      agent: blindMap.toBlind.get(msg.agent) || msg.agent,
+      mentions: (msg.mentions || []).map((mn) => blindMap.toBlind.get(mn) || mn),
+      text: maskTextForBlind(msg.text || "", blindMap),
+    }));
+    const rawGraph = snap.graph || { nodes: [], edges: [] };
+    const graph = {
+      nodes: (rawGraph.nodes || []).map((n) => {
+        const isCoord = n.id === "coordinator" || n.provider === "human";
+        const mapped = isCoord ? n.id : (blindMap.toBlind.get(n.id) || n.id);
+        return {
+          ...n,
+          id: mapped,
+          name: mapped,
+          provider: isCoord ? n.provider : "mock",
+          model: isCoord ? n.model : "masked",
+          effort: isCoord ? n.effort : "",
+          role: isCoord ? n.role : "contestant",
+          worktree: isCoord ? n.worktree : null,
+          branch: isCoord ? n.branch : null,
+          failover: isCoord ? n.failover : null,
+        };
+      }),
+      edges: (rawGraph.edges || []).map((e) => ({
+        ...e,
+        from: blindMap.toBlind.get(e.from) || e.from,
+        to: blindMap.toBlind.get(e.to) || e.to,
+      })),
+    };
+    return {
+      state: { ...state, members },
+      messages,
+      graph,
+    };
+  }
+
   function updateGraphView() {
     if (!app.snapshot?.state) return;
     if (app.activeTab !== "graph") {
@@ -2269,12 +3353,14 @@
     if (!app.graphMounted) return;
     app.graphDirty = false;
     try {
-      // Pass fresh shallow array copy so CrossSwarmGraph detects length deltas (Live +N badge).
-      window.CrossSwarmGraph?.update?.({
-        state: app.snapshot.state,
-        messages: [...(app.snapshot.messages || [])],
-        graph: app.snapshot.graph || { nodes: [], edges: [] },
-      });
+      const payload = isBlindModeActive(app.snapshot.state)
+        ? buildBlindedGraphSnapshot(app.snapshot)
+        : {
+            state: app.snapshot.state,
+            messages: [...(app.snapshot.messages || [])],
+            graph: app.snapshot.graph || { nodes: [], edges: [] },
+          };
+      window.CrossSwarmGraph?.update?.(payload);
     } catch {
       // Never let graph render error break app loop
     }
@@ -2491,6 +3577,9 @@
         catalog: Array.isArray(meta?.catalog) ? meta.catalog : [],
         patterns: Array.isArray(meta?.patterns) ? meta.patterns : [],
         homeDir: meta?.homeDir || "",
+        worker_mcp_profiles: Array.isArray(meta?.worker_mcp_profiles)
+          ? meta.worker_mcp_profiles
+          : app.meta.worker_mcp_profiles || [],
       };
       renderEmptyProviders();
       populateAddMemberRoutes();
@@ -2528,6 +3617,18 @@
     if (dom.boardSearch) dom.boardSearch.value = "";
     app.lastChipSig = "";
     app.lastFilterSig = "";
+    app.pendingReveal = false;
+    app.bakeoffReport = null;
+    app.bakeoffReportSwarmId = null;
+    app.bakeoffReportAnonymized = null;
+    app.bakeoffExpandedDiffs.clear();
+    if (app.pendingApplyTimer) {
+      clearTimeout(app.pendingApplyTimer);
+      app.pendingApplyTimer = null;
+    }
+    app.pendingApplyKey = null;
+    app.gcLastResult = null;
+    renderGcResults();
 
     try {
       if (swarmId) localStorage.setItem(SWARM_STORAGE_KEY, swarmId);
@@ -2653,8 +3754,108 @@
   }
 
   // --------------------------------------------------------------------------
-  // New Swarm Modal (Presets, Auto-Recommend, Editable Lineup)
+  // New Swarm Modal (Presets, Sealed/Bake-Off Mode, Auto-Recommend, Lineup)
   // --------------------------------------------------------------------------
+  function getFirstBakeoffEligibleRoute() {
+    const eligible = (app.meta.catalog || []).find((item) =>
+      isBakeoffEligibleProvider(item.provider),
+    );
+    return eligible || {
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      effort: "high",
+      tier: "sol-high",
+    };
+  }
+
+  function enforceLineupEntryGuardrails(entry, { isBakeoff = false } = {}) {
+    if (!entry) return;
+    if (!Array.isArray(entry.allow_mcp)) entry.allow_mcp = [];
+    if (isBakeoff) {
+      if (!isBakeoffEligibleProvider(entry.provider)) {
+        const fb = getFirstBakeoffEligibleRoute();
+        entry.provider = fb.provider;
+        entry.model = fb.model;
+        entry.effort = fb.effort || "";
+        entry.tier = fb.tier || "";
+      }
+      entry.mode = "write";
+      entry.isolation = "worktree";
+    } else if (isChatOnlyProvider(entry.provider)) {
+      entry.mode = "read";
+      entry.isolation = "inherit";
+    } else {
+      const cfg = getConfiguredProviderEntry(entry.provider);
+      if (cfg?.type === "cli" && cfg.mode === "write") {
+        entry.mode = "write";
+      }
+    }
+    if (!supportsMcpProfiles(entry.provider)) {
+      entry.allow_mcp = [];
+    } else if (entry.mode === "read") {
+      const readSafeIds = new Set(
+        (app.meta.worker_mcp_profiles || []).filter((p) => p.read_safe).map((p) => p.id),
+      );
+      entry.allow_mcp = entry.allow_mcp.filter((id) => readSafeIds.has(id));
+    }
+  }
+
+  function setLaunchMode(mode) {
+    const next = ["standard", "sealed", "bakeoff"].includes(mode) ? mode : "standard";
+    app.launchMode = next;
+    const isBakeoff = next === "bakeoff";
+    const isSealed = next === "sealed";
+
+    if (dom.launchModeTabs) {
+      for (const btn of dom.launchModeTabs.querySelectorAll("[data-launch-mode]")) {
+        btn.setAttribute(
+          "aria-selected",
+          btn.dataset.launchMode === next ? "true" : "false",
+        );
+      }
+    }
+    if (dom.modalBakeoffSection) dom.modalBakeoffSection.hidden = !isBakeoff;
+    if (dom.modalPatternSection) dom.modalPatternSection.hidden = isBakeoff;
+    if (dom.newSwarmFailover) {
+      dom.newSwarmFailover.value = isBakeoff ? "pause" : "auto";
+    }
+    if (dom.launchModeBanner) {
+      if (isBakeoff) {
+        dom.launchModeBanner.hidden = false;
+        dom.launchModeBanner.textContent =
+          "Worktree Bake-Off: contestants work independently in fresh detached Git worktrees from clean HEAD, are evaluated via clean-room replay against frozen tests, and default failover_policy to pause for fairness.";
+      } else if (isSealed) {
+        dom.launchModeBanner.hidden = false;
+        dom.launchModeBanner.textContent =
+          "Sealed Mode: workers receive the kickoff brief independently without seeing sibling posts until you explicitly Reveal the swarm.";
+      } else {
+        dom.launchModeBanner.hidden = true;
+        dom.launchModeBanner.textContent = "";
+      }
+    }
+    if (dom.modalLaunchBtn) {
+      dom.modalLaunchBtn.textContent = isBakeoff
+        ? "Launch Bake-Off"
+        : isSealed
+          ? "Launch Sealed Swarm"
+          : "Launch Swarm";
+    }
+    if (isBakeoff && app.modalLineup.length > 0) {
+      let replacedCount = 0;
+      for (const entry of app.modalLineup) {
+        if (!isBakeoffEligibleProvider(entry.provider)) replacedCount++;
+        enforceLineupEntryGuardrails(entry, { isBakeoff: true });
+      }
+      if (replacedCount > 0) {
+        showToast(
+          `Replaced ${replacedCount} chat-only route${replacedCount === 1 ? "" : "s"} with a Bake-Off eligible CLI.`,
+          "info",
+        );
+      }
+    }
+    renderModalLineup();
+  }
+
   function openNewSwarmModal() {
     if (!dom.modal) return;
     app.lastFocusBeforeModal = document.activeElement;
@@ -2671,12 +3872,19 @@
     if (dom.newSwarmCompactPacket) {
       dom.newSwarmCompactPacket.checked = true;
     }
+    if (dom.newSwarmBudget) dom.newSwarmBudget.value = "";
+    if (dom.newSwarmCheckCmd) dom.newSwarmCheckCmd.value = "";
+    if (dom.newSwarmAdvCmd) dom.newSwarmAdvCmd.value = "";
+    if (dom.newSwarmFrozenPaths) dom.newSwarmFrozenPaths.value = "";
+    if (dom.newSwarmEvidenceTimeout) dom.newSwarmEvidenceTimeout.value = "";
+    if (dom.newSwarmInitialBrief) dom.newSwarmInitialBrief.value = "";
 
     const defaultPattern =
       (app.meta.patterns || []).find((p) => p.id === "maker_breaker")?.id ||
       app.meta.patterns?.[0]?.id ||
       "custom";
     selectModalPreset(defaultPattern);
+    setLaunchMode("standard");
     renderModalPresets();
 
     requestAnimationFrame(() => dom.newSwarmTitle?.focus());
@@ -2717,17 +3925,22 @@
       if (dom.newSwarmRounds) dom.newSwarmRounds.value = String(preset.max_rounds || 12);
       if (dom.newSwarmConcurrent)
         dom.newSwarmConcurrent.value = String(preset.max_concurrent || 3);
-      app.modalLineup = (preset.members || []).map((m) => ({
-        name: m.name || "worker",
-        provider: m.provider || "codex",
-        model: m.model || "gpt-6.2-sol",
-        effort: m.effort || "",
-        tier: m.tier || "",
-        role: m.role || "worker",
-        mode: m.mode === "read" ? "read" : "write",
-        isolation: m.isolation === "worktree" ? "worktree" : "inherit",
-        brief: m.brief || "",
-      }));
+      app.modalLineup = (preset.members || []).map((m) => {
+        const entry = {
+          name: m.name || "worker",
+          provider: m.provider || "codex",
+          model: m.model || "gpt-6.2-sol",
+          effort: m.effort || "",
+          tier: m.tier || "",
+          role: m.role || "worker",
+          mode: m.mode === "read" ? "read" : "write",
+          isolation: m.isolation === "worktree" ? "worktree" : "inherit",
+          brief: m.brief || "",
+          allow_mcp: Array.isArray(m.allow_mcp) ? [...m.allow_mcp] : [],
+        };
+        enforceLineupEntryGuardrails(entry, { isBakeoff: app.launchMode === "bakeoff" });
+        return entry;
+      });
     }
     renderModalPresets();
     renderModalLineup();
@@ -2735,8 +3948,15 @@
 
   function renderModalLineup() {
     if (!dom.lineupList) return;
+    const isBakeoff = app.launchMode === "bakeoff";
     if (dom.lineupCountBadge) {
       dom.lineupCountBadge.textContent = `(${app.modalLineup.length})`;
+    }
+    if (dom.lineupGuardrailNote) {
+      dom.lineupGuardrailNote.hidden = !isBakeoff;
+      dom.lineupGuardrailNote.textContent = isBakeoff
+        ? "Chat-only OpenAI API routes are excluded from Bake-Off contestant picks. Every contestant runs write-capable CLI in an isolated worktree."
+        : "";
     }
     if (app.modalLineup.length === 0) {
       dom.lineupList.innerHTML =
@@ -2745,27 +3965,55 @@
     }
 
     dom.lineupList.innerHTML = app.modalLineup
-      .map(
-        (m, idx) => `<div class="lineup-row" data-lineup-idx="${idx}">
+      .map((m, idx) => {
+        enforceLineupEntryGuardrails(m, { isBakeoff });
+        const chatOnly = isChatOnlyProvider(m.provider);
+        const cfg = getConfiguredProviderEntry(m.provider);
+        const writeOnlyCli = cfg?.type === "cli" && cfg.mode === "write";
+        const modeDisabled = isBakeoff || chatOnly || writeOnlyCli;
+        const isoDisabled = isBakeoff || chatOnly;
+        const lockNote = isBakeoff
+          ? "Bake-Off contestant (write · worktree)"
+          : chatOnly
+            ? "Chat-only API: locked to read & inherit"
+            : writeOnlyCli
+              ? "Configured CLI declares write mode"
+              : "";
+
+        return `<div class="lineup-row" data-lineup-idx="${idx}">
           <div class="lineup-row-top">
             <input type="text" class="text-input" data-field="name" value="${escapeHtml(m.name)}" placeholder="handle" aria-label="Member name" required />
             <select class="select-input" data-field="route" aria-label="Provider and model">
-              ${buildCatalogOptionsHtml(m.provider, m.model, m.effort)}
+              ${buildCatalogOptionsHtml(m.provider, m.model, m.effort, { bakeoffOnly: isBakeoff })}
             </select>
             <input type="text" class="text-input" data-field="role" value="${escapeHtml(m.role)}" placeholder="role" aria-label="Member role" />
-            <select class="select-input" data-field="mode" aria-label="Access mode">
+            <select class="select-input" data-field="mode" aria-label="Access mode"${modeDisabled ? " disabled" : ""}>
               <option value="write"${m.mode === "write" ? " selected" : ""}>write</option>
               <option value="read"${m.mode === "read" ? " selected" : ""}>read</option>
             </select>
-            <select class="select-input" data-field="isolation" aria-label="Workspace isolation">
+            <select class="select-input" data-field="isolation" aria-label="Workspace isolation"${isoDisabled ? " disabled" : ""}>
               <option value="inherit"${m.isolation === "inherit" ? " selected" : ""}>inherit</option>
               <option value="worktree"${m.isolation === "worktree" ? " selected" : ""}>worktree</option>
             </select>
             <button type="button" class="btn btn-icon" data-remove-lineup="${idx}" aria-label="Remove member ${escapeHtml(m.name)}" title="Remove member">×</button>
           </div>
+          <div class="lineup-row-sub">
+            <div class="lineup-caps-row">
+              ${renderCapabilityBadgesHtml(m.provider)}
+              ${lockNote ? `<span class="hint-text">${escapeHtml(lockNote)}</span>` : ""}
+            </div>
+          </div>
+          <div class="mcp-checkbox-list" aria-label="Worker MCP profiles for ${escapeHtml(m.name)}">
+            ${renderMcpCheckboxesHtml({
+              provider: m.provider,
+              mode: m.mode,
+              selected: m.allow_mcp || [],
+              contextAttr: `data-lineup-mcp-idx="${idx}"`,
+            })}
+          </div>
           <input type="text" class="text-input lineup-brief-input" data-field="brief" value="${escapeHtml(m.brief)}" placeholder="Brief / role instructions..." aria-label="Member brief" />
-        </div>`,
-      )
+        </div>`;
+      })
       .join("");
   }
 
@@ -2791,17 +4039,22 @@
           dom.newSwarmConcurrent.value = String(rec.max_concurrent);
         }
         if (Array.isArray(rec.members) && rec.members.length > 0) {
-          app.modalLineup = rec.members.map((m) => ({
-            name: m.name || "worker",
-            provider: m.provider || "codex",
-            model: m.model || "gpt-6.2-sol",
-            effort: m.effort || "",
-            tier: m.tier || "",
-            role: m.role || "worker",
-            mode: m.mode === "read" ? "read" : "write",
-            isolation: m.isolation === "worktree" ? "worktree" : "inherit",
-            brief: m.brief || "",
-          }));
+          app.modalLineup = rec.members.map((m) => {
+            const entry = {
+              name: m.name || "worker",
+              provider: m.provider || "codex",
+              model: m.model || "gpt-6.2-sol",
+              effort: m.effort || "",
+              tier: m.tier || "",
+              role: m.role || "worker",
+              mode: m.mode === "read" ? "read" : "write",
+              isolation: m.isolation === "worktree" ? "worktree" : "inherit",
+              brief: m.brief || "",
+              allow_mcp: Array.isArray(m.allow_mcp) ? [...m.allow_mcp] : [],
+            };
+            enforceLineupEntryGuardrails(entry, { isBakeoff: app.launchMode === "bakeoff" });
+            return entry;
+          });
         }
         renderModalPresets();
         renderModalLineup();
@@ -2819,11 +4072,16 @@
 
   async function handleLaunchSwarm(ev) {
     ev.preventDefault();
+    const isBakeoff = app.launchMode === "bakeoff";
+    const isSealed = app.launchMode === "sealed";
     const title = dom.newSwarmTitle?.value.trim() || "";
     const goalLine = dom.newSwarmGoal?.value.trim() || "";
     const cwd = dom.newSwarmCwd?.value.trim() || "";
     const maxRounds = Math.max(1, Number(dom.newSwarmRounds?.value) || 12);
     const maxConcurrent = Math.max(1, Number(dom.newSwarmConcurrent?.value) || 3);
+    const budgetRaw = Number(dom.newSwarmBudget?.value);
+    const budgetTokens = Number.isFinite(budgetRaw) && budgetRaw >= 1000 ? Math.floor(budgetRaw) : undefined;
+    const failoverPolicy = dom.newSwarmFailover?.value === "pause" ? "pause" : "auto";
     const useMock = Boolean(dom.newSwarmUseMock?.checked);
     const autoStart = Boolean(dom.newSwarmAutostart?.checked);
     const compactPacket = Boolean(dom.newSwarmCompactPacket?.checked);
@@ -2838,45 +4096,95 @@
       return;
     }
 
-    const payload = {
-      title,
-      goal: { title, line: goalLine || title },
-      task: goalLine || title,
-      pattern: app.selectedPatternId || "custom",
-      max_rounds: maxRounds,
-      max_concurrent: maxConcurrent,
-      useMock,
-      auto_start: autoStart,
-      compact_packets: compactPacket,
-      members: app.modalLineup.map((m) => ({
+    const normalizedMembers = app.modalLineup.map((m) => {
+      const provider = useMock ? "mock" : m.provider;
+      const allowMcp =
+        !useMock && supportsMcpProfiles(provider) && Array.isArray(m.allow_mcp) && m.allow_mcp.length > 0
+          ? [...m.allow_mcp]
+          : undefined;
+      return {
         name: m.name.trim(),
         tier: useMock ? "sim" : (m.tier || undefined),
-        provider: useMock ? "mock" : m.provider,
+        provider,
         model: useMock ? "mock-sim-1" : m.model,
         effort: m.effort || "",
         role: m.role.trim() || "worker",
-        mode: m.mode === "read" ? "read" : "write",
-        isolation: m.isolation === "worktree" ? "worktree" : "inherit",
+        mode: isBakeoff ? "write" : (m.mode === "read" ? "read" : "write"),
+        isolation: isBakeoff ? "worktree" : (m.isolation === "worktree" ? "worktree" : "inherit"),
         brief: m.brief.trim(),
-      })),
-    };
-    if (cwd) payload.cwd = cwd;
+        ...(allowMcp ? { allow_mcp: allowMcp } : {}),
+      };
+    });
+
+    let endpoint = "./api/swarms";
+    let payload;
+    if (isBakeoff) {
+      endpoint = "./api/bakeoffs";
+      const checkCommand = dom.newSwarmCheckCmd?.value.trim() || "";
+      const advCommand = dom.newSwarmAdvCmd?.value.trim() || "";
+      const frozenPaths = parseFrozenPathsInput(dom.newSwarmFrozenPaths?.value || "");
+      const timeoutRaw = Number(dom.newSwarmEvidenceTimeout?.value);
+      const timeoutMs =
+        Number.isInteger(timeoutRaw) && timeoutRaw >= 1000 && timeoutRaw <= 600000
+          ? timeoutRaw
+          : undefined;
+      const initialBrief = dom.newSwarmInitialBrief?.value.trim() || "";
+
+      payload = {
+        title,
+        goal: { title, line: goalLine || title },
+        members: normalizedMembers,
+        max_rounds: maxRounds,
+        max_concurrent: maxConcurrent,
+        failover_policy: failoverPolicy,
+        compact_packets: compactPacket,
+        auto_start: autoStart,
+        useMock,
+        ...(cwd ? { cwd } : {}),
+        ...(budgetTokens ? { budget_tokens: budgetTokens } : {}),
+        ...(initialBrief ? { initial_brief: initialBrief } : {}),
+        ...(checkCommand ? { check_command: checkCommand } : {}),
+        ...(advCommand ? { adversarial_command: advCommand } : {}),
+        ...(frozenPaths.length > 0 ? { frozen_test_paths: frozenPaths } : {}),
+        ...(timeoutMs ? { timeout_ms: timeoutMs } : {}),
+      };
+    } else {
+      payload = {
+        title,
+        goal: { title, line: goalLine || title },
+        task: goalLine || title,
+        pattern: app.selectedPatternId || "custom",
+        max_rounds: maxRounds,
+        max_concurrent: maxConcurrent,
+        failover_policy: failoverPolicy,
+        useMock,
+        auto_start: autoStart,
+        compact_packets: compactPacket,
+        members: normalizedMembers,
+        ...(isSealed ? { sealed: true } : {}),
+        ...(budgetTokens ? { budget_tokens: budgetTokens } : {}),
+        ...(cwd ? { cwd } : {}),
+      };
+    }
 
     dom.modalLaunchBtn.disabled = true;
     try {
-      const res = await apiFetch("./api/swarms", { method: "POST", body: payload });
+      const res = await apiFetch(endpoint, { method: "POST", body: payload });
       const swarm = res?.swarm;
       closeNewSwarmModal();
       dom.newSwarmTitle.value = "";
       dom.newSwarmGoal.value = "";
-      showToast(`Launched "${swarm?.title || title}"`, "ok");
+      showToast(
+        `Launched ${isBakeoff ? "Bake-Off " : isSealed ? "Sealed " : ""}"${swarm?.title || title}"`,
+        "ok",
+      );
       await refreshSwarmList();
       if (swarm?.id) {
         await selectSwarm(swarm.id);
         switchTab("overview");
       }
     } catch (err) {
-      showToast(`Failed to launch swarm: ${err.message}`, "error");
+      showToast(`Failed to launch ${isBakeoff ? "Bake-Off" : "swarm"}: ${err.message}`, "error");
     } finally {
       dom.modalLaunchBtn.disabled = false;
     }
@@ -3016,7 +4324,7 @@
       }
     });
 
-    // Global delegated clicks inside main content (nav tabs, #seq jumps, control actions)
+    // Global delegated clicks inside main content (nav tabs, #seq jumps, control, reveal, blind, bakeoff, GC)
     $("main-content")?.addEventListener("click", (ev) => {
       const navBtn = ev.target.closest("[data-nav-tab]");
       if (navBtn) {
@@ -3032,6 +4340,63 @@
       if (seqBtn) {
         jumpToSeq(seqBtn.dataset.jumpSeq);
         return;
+      }
+      if (ev.target.closest("[data-toggle-blind]")) {
+        toggleBlindMode();
+        return;
+      }
+      if (ev.target.closest("[data-request-reveal]")) {
+        app.pendingReveal = true;
+        if (app.activeTab !== "overview") switchTab("overview");
+        renderOverview();
+        return;
+      }
+      if (ev.target.closest("[data-cancel-reveal]")) {
+        app.pendingReveal = false;
+        renderOverview();
+        return;
+      }
+      if (ev.target.closest("[data-confirm-reveal]")) {
+        void revealActiveSwarm();
+        return;
+      }
+      if (ev.target.closest("[data-retry-stall]")) {
+        void retryStalledQueue();
+        return;
+      }
+      if (ev.target.closest("[data-refresh-bakeoff]")) {
+        if (app.activeSwarmId) {
+          void fetchBakeoffReport(
+            app.activeSwarmId,
+            isBlindModeActive(app.snapshot?.state),
+            true,
+          );
+        }
+        return;
+      }
+      if (ev.target.closest("[data-evaluate-bakeoff]")) {
+        void handleEvaluateBakeoff();
+        return;
+      }
+      const diffBtn = ev.target.closest("[data-toggle-diff]");
+      if (diffBtn) {
+        const key = diffBtn.dataset.toggleDiff;
+        if (app.bakeoffExpandedDiffs.has(key)) app.bakeoffExpandedDiffs.delete(key);
+        else app.bakeoffExpandedDiffs.add(key);
+        renderBakeoffPanel();
+        return;
+      }
+      const applyBtn = ev.target.closest("[data-apply-candidate]");
+      if (applyBtn) {
+        void handleApplyBakeoffCandidate(applyBtn.dataset.applyCandidate);
+        return;
+      }
+      if (ev.target.closest("[data-open-gc]")) {
+        switchTab("members");
+        app.gcDrawerOpen = true;
+        if (dom.gcDrawer) dom.gcDrawer.hidden = false;
+        dom.btnToggleGc?.setAttribute("aria-expanded", "true");
+        dom.gcDrawer?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
       }
     });
 
@@ -3096,6 +4461,14 @@
     dom.boardFollowBtn?.addEventListener("click", () => {
       setFollowLatest(!app.followLatest);
     });
+    dom.boardBlindBtn?.addEventListener("click", () => {
+      toggleBlindMode();
+    });
+    dom.boardRevealBtn?.addEventListener("click", () => {
+      app.pendingReveal = true;
+      switchTab("overview");
+      renderOverview();
+    });
     dom.boardFeed?.addEventListener("scroll", () => {
       const near = isFeedNearBottom();
       if (!near && app.followLatest) {
@@ -3156,11 +4529,23 @@
       }
     });
 
-    // Members tab controls
+    // Members tab & GC controls
     dom.toggleShowKilled?.addEventListener("change", () => {
       app.showKilled = Boolean(dom.toggleShowKilled.checked);
       renderMembers();
     });
+    dom.btnToggleGc?.addEventListener("click", () => {
+      app.gcDrawerOpen = !app.gcDrawerOpen;
+      if (dom.gcDrawer) dom.gcDrawer.hidden = !app.gcDrawerOpen;
+      dom.btnToggleGc.setAttribute("aria-expanded", app.gcDrawerOpen ? "true" : "false");
+    });
+    dom.btnCloseGc?.addEventListener("click", () => {
+      app.gcDrawerOpen = false;
+      if (dom.gcDrawer) dom.gcDrawer.hidden = true;
+      dom.btnToggleGc?.setAttribute("aria-expanded", "false");
+    });
+    dom.btnRunGc?.addEventListener("click", () => void handleRunGc());
+
     dom.btnToggleAddMember?.addEventListener("click", () => {
       app.addDrawerOpen = !app.addDrawerOpen;
       dom.addMemberDrawer.hidden = !app.addDrawerOpen;
@@ -3168,12 +4553,23 @@
         "aria-expanded",
         app.addDrawerOpen ? "true" : "false",
       );
-      if (app.addDrawerOpen) dom.addMemberName?.focus();
+      if (app.addDrawerOpen) {
+        syncAddMemberGuardrails();
+        dom.addMemberName?.focus();
+      }
     });
     dom.btnCloseAddMember?.addEventListener("click", () => {
       app.addDrawerOpen = false;
       dom.addMemberDrawer.hidden = true;
       dom.btnToggleAddMember.setAttribute("aria-expanded", "false");
+    });
+    dom.addMemberRoute?.addEventListener("change", syncAddMemberGuardrails);
+    dom.addMemberMode?.addEventListener("change", syncAddMemberGuardrails);
+    dom.addMemberMcpList?.addEventListener("change", (ev) => {
+      const cb = ev.target.closest("[data-add-mcp-profile]");
+      if (!cb) return;
+      if (cb.checked) app.addMemberAllowMcp.add(cb.value);
+      else app.addMemberAllowMcp.delete(cb.value);
     });
     dom.addMemberDrawer?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -3185,6 +4581,10 @@
       } catch {
         route = {};
       }
+      const allowMcp =
+        supportsMcpProfiles(route.provider) && app.addMemberAllowMcp.size > 0
+          ? [...app.addMemberAllowMcp]
+          : undefined;
       dom.btnSubmitAddMember.disabled = true;
       try {
         await apiFetch(
@@ -3202,11 +4602,13 @@
               isolation: dom.addMemberIsolation.value || "inherit",
               brief: dom.addMemberBrief.value.trim(),
               wake: Boolean(dom.addMemberWake.checked),
+              ...(allowMcp ? { allow_mcp: allowMcp } : {}),
             },
           },
         );
         dom.addMemberName.value = "";
         dom.addMemberBrief.value = "";
+        app.addMemberAllowMcp.clear();
         app.addDrawerOpen = false;
         dom.addMemberDrawer.hidden = true;
         dom.btnToggleAddMember.setAttribute("aria-expanded", "false");
@@ -3371,6 +4773,11 @@
       }
     });
 
+    dom.launchModeTabs?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-launch-mode]");
+      if (btn) setLaunchMode(btn.dataset.launchMode);
+    });
+
     dom.presetGrid?.addEventListener("click", (ev) => {
       const card = ev.target.closest("[data-preset-id]");
       if (card) selectModalPreset(card.dataset.presetId);
@@ -3378,23 +4785,29 @@
     dom.btnAutoRecommend?.addEventListener("click", () => void handleAutoRecommend());
 
     dom.btnAddLineupRow?.addEventListener("click", () => {
-      const fallback = app.meta.catalog?.[0] || {
-        provider: "codex",
-        model: "gpt-6.2-sol",
-        effort: "high",
-        tier: "sol-high",
-      };
-      app.modalLineup.push({
-        name: `worker-${app.modalLineup.length + 1}`,
+      const isBakeoff = app.launchMode === "bakeoff";
+      const fallback = isBakeoff
+        ? getFirstBakeoffEligibleRoute()
+        : app.meta.catalog?.[0] || {
+            provider: "codex",
+            model: "gpt-6.2-sol",
+            effort: "high",
+            tier: "sol-high",
+          };
+      const next = {
+        name: isBakeoff ? `contestant-${app.modalLineup.length + 1}` : `worker-${app.modalLineup.length + 1}`,
         provider: fallback.provider,
         model: fallback.model,
         effort: fallback.effort || "",
         tier: fallback.tier || "",
-        role: "worker",
+        role: isBakeoff ? "contestant" : "worker",
         mode: "write",
-        isolation: "inherit",
+        isolation: isBakeoff ? "worktree" : "inherit",
         brief: "",
-      });
+        allow_mcp: [],
+      };
+      enforceLineupEntryGuardrails(next, { isBakeoff });
+      app.modalLineup.push(next);
       renderModalLineup();
     });
 
@@ -3411,6 +4824,17 @@
     });
 
     dom.lineupList?.addEventListener("change", (ev) => {
+      const mcpBox = ev.target.closest("[data-lineup-mcp-idx]");
+      if (mcpBox) {
+        const idx = Number(mcpBox.dataset.lineupMcpIdx);
+        const entry = app.modalLineup[idx];
+        if (!entry) return;
+        const set = new Set(Array.isArray(entry.allow_mcp) ? entry.allow_mcp : []);
+        if (mcpBox.checked) set.add(mcpBox.value);
+        else set.delete(mcpBox.value);
+        entry.allow_mcp = [...set];
+        return;
+      }
       const row = ev.target.closest("[data-lineup-idx]");
       if (!row) return;
       const idx = Number(row.dataset.lineupIdx);
@@ -3419,6 +4843,8 @@
       const field = ev.target.dataset.field;
       if (field === "mode" || field === "isolation") {
         entry[field] = ev.target.value;
+        enforceLineupEntryGuardrails(entry, { isBakeoff: app.launchMode === "bakeoff" });
+        renderModalLineup();
       } else if (field === "route") {
         try {
           const parsed = JSON.parse(ev.target.value);
@@ -3426,6 +4852,8 @@
           entry.model = parsed.model;
           entry.effort = parsed.effort || "";
           entry.tier = parsed.tier || "";
+          enforceLineupEntryGuardrails(entry, { isBakeoff: app.launchMode === "bakeoff" });
+          renderModalLineup();
         } catch {
           // ignore
         }
@@ -3504,6 +4932,9 @@
     }
     if (Array.isArray(data.catalog)) {
       app.meta.catalog = data.catalog;
+    }
+    if (Array.isArray(data.worker_mcp_profiles)) {
+      app.meta.worker_mcp_profiles = data.worker_mcp_profiles;
     }
     app.configuredProviders = normalizeConfiguredList(data.configured);
     app.providersConfigError = data.config_error ? String(data.config_error) : null;
@@ -3725,12 +5156,14 @@
         return;
       }
       if (apiKeyEnv) {
+        const expectedEnv = expectedApiKeyEnv(rawId);
         if (
           SECRET_VALUE_HINT_RE.test(apiKeyEnv) ||
-          !SAFE_API_KEY_ENV_RE.test(apiKeyEnv)
+          !SAFE_API_KEY_ENV_RE.test(apiKeyEnv) ||
+          apiKeyEnv !== expectedEnv
         ) {
           setProviderFormError(
-            "API Key Env Var must match CROSS_SWARM_PROVIDER_<NAME>_API_KEY (e.g. CROSS_SWARM_PROVIDER_BRUTAL_API_KEY), never a raw key or unrelated token.",
+            `API Key Env Var must be blank (for keyless local) or exact "${expectedEnv}" (deterministically bound to provider ID "${rawId}"). Never paste raw secrets.`,
           );
           dom.provApiKeyEnv?.focus();
           return;
@@ -3897,6 +5330,7 @@
                   <span class="pill ${avail ? "pill-status-working" : "pill-status-waiting"}">${avail ? "ready" : "offline"}</span>
                 </div>
                 <div class="provider-builtin-meta" title="${escapeHtml(detail)}">${escapeHtml(detail)}</div>
+                <div class="provider-caps-row">${renderCapabilityBadgesHtml(k)}</div>
                 <div class="hint-text">${escapeHtml(String(routes))} model route${routes === 1 ? "" : "s"}</div>
               </div>`;
             })
@@ -3938,6 +5372,7 @@
                 </div>
                 <div class="provider-config-detail">model: ${escapeHtml(entry.model || "default")}</div>
                 <div class="provider-config-detail">${escapeHtml(detailLine)}</div>
+                <div class="provider-caps-row">${renderCapabilityBadgesHtml(entry.id)}</div>
                 ${testResultHtml}
               </div>
               <div class="provider-config-actions">
