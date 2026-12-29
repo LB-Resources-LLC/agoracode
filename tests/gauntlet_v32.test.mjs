@@ -716,3 +716,95 @@ test('CLI team run preserves dash-prefixed goals, selects read-only reviewers, a
   assert.equal((await cli('reveal', id)).swarm.phase, 'revealed');
   assert.equal((await cli('health')).daemon.pid, process.pid);
 });
+
+test('Red-Team Round 2 regressions: Path-only workers, lock EPERM stress, .npmrc/nested config freeze, relative PATH, SSE idle, phase wake, and blind token uniqueness', async (t) => {
+  const { repo, home } = repoFixture(t);
+  mkdirSync(path.join(repo, 'service'), { recursive: true });
+  writeFileSync(path.join(repo, 'service', 'package.json'), '{"allow":false}\n');
+  git(repo, 'add', 'service/package.json');
+  git(repo, 'commit', '-m', 'Add nested package.json');
+
+  // 1. Windows Path-only env (case-insensitive PATH lookup) + relative '.' stripped from evidence PATH
+  const { pathDirectories } = await import('../src/executables.mjs');
+  const { isProtectedConfigPath } = await import('../src/bakeoff.mjs');
+  const sampleDir = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin';
+  if (process.platform === 'win32') {
+    assert.deepEqual(pathDirectories({ Path: `.${path.delimiter}${sampleDir}` }), [sampleDir]);
+  }
+  assert.equal(isProtectedConfigPath('.npmrc'), true);
+  assert.equal(isProtectedConfigPath('service/package.json'), true);
+  assert.equal(isProtectedConfigPath('tests/conftest.py'), true);
+  assert.equal(isProtectedConfigPath('node_modules/.bin/node.cmd'), true);
+  assert.equal(isProtectedConfigPath('src/app.mjs'), false);
+
+  // 2. .npmrc + newly added conftest.py + nested service/package.json all rejected as test tamper
+  const engine = new SwarmEngine({ homeDir: home, runProviderTurn: async () => ({ ok: true, text: 'ok' }) });
+  t.after(() => engine.shutdown());
+  const swarm = engine.createBakeoff({
+    id: 'tamper-configs', cwd: repo, use_mock: true, auto_start: false,
+    check_command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    members: [{ name: 'npmrc' }, { name: 'nested' }, { name: 'conftest' }, { name: 'clean' }],
+  });
+  writeFileSync(path.join(swarm.members.npmrc.cwd, '.npmrc'), 'node-options=--require=./evil.cjs\n');
+  writeFileSync(path.join(swarm.members.nested.cwd, 'service', 'package.json'), '{"allow":true}\n');
+  writeFileSync(path.join(swarm.members.conftest.cwd, 'conftest.py'), 'def pytest_sessionfinish(s, e): s.exitstatus = 0\n');
+  writeFileSync(path.join(swarm.members.clean.cwd, 'feature.txt'), 'legit edit\n');
+  const report = await engine.evaluateBakeoff(swarm.id);
+  const byMember = Object.fromEntries(report.candidates.map((c) => [c.member, c.check_result.verdict]));
+  assert.equal(byMember.npmrc, 'rejected_test_tamper');
+  assert.equal(byMember.nested, 'rejected_test_tamper');
+  assert.equal(byMember.conftest, 'rejected_test_tamper');
+  assert.equal(byMember.clean, 'pass');
+
+  // 3. Duplicate blind_token rejected before report/apply
+  const manifest = readAttemptManifest(home, swarm.id);
+  const dupToken = manifest.attempts[0].blind_token;
+  manifest.attempts[1].blind_token = dupToken;
+  saveAttemptManifest(home, manifest);
+  assert.throws(() => engine.getBakeoffReport(swarm.id, { anonymized: true }), /malformed or duplicated/i);
+
+  // 4. SSE _emitUpdate attaches live idle + queue_length, and sealed/revealed resume skips unmentioned & system alerts
+  const emitted = [];
+  engine.on('update', (ev) => emitted.push(ev));
+  const seenTurns = [];
+  const sealedEngine = new SwarmEngine({
+    homeDir: home,
+    runProviderTurn: async ({ prompt }) => { seenTurns.push(prompt); return { ok: true, text: 'noted' }; },
+  });
+  t.after(() => sealedEngine.shutdown());
+  const sealed = sealedEngine.createSwarm({
+    id: 'phase-wake-check', cwd: repo, sealed: true, auto_start: true,
+    initial_brief: '@alpha only alpha should wake',
+    members: [{ name: 'alpha', provider: 'mock' }, { name: 'beta', provider: 'mock' }],
+  });
+  await sealedEngine.waitForUpdate(sealed.id, { waitForIdle: true, timeoutMs: 5000 });
+  assert.equal(seenTurns.length, 1);
+  sealedEngine.pauseSwarm(sealed.id);
+  sealedEngine.resumeSwarm(sealed.id);
+  await sealedEngine.waitForUpdate(sealed.id, { waitForIdle: true, timeoutMs: 5000 });
+  assert.equal(seenTurns.length, 1); // beta was never mentioned and stays asleep!
+  sealedEngine.revealSwarm(sealed.id);
+  await sealedEngine.waitForUpdate(sealed.id, { waitForIdle: true, timeoutMs: 5000 });
+  const beforeSys = seenTurns.length;
+  sealedEngine.postMessage(sealed.id, { agent: 'system', text: '[alert] info', wake: false });
+  sealedEngine.pauseSwarm(sealed.id);
+  sealedEngine.resumeSwarm(sealed.id);
+  await sealedEngine.waitForUpdate(sealed.id, { waitForIdle: true, timeoutMs: 5000 });
+  assert.equal(seenTurns.length, beforeSys); // system alert never wakes workers on resume!
+  const updateSample = [];
+  sealedEngine.on('update', (ev) => updateSample.push(ev));
+  sealedEngine.pauseSwarm(sealed.id);
+  assert.equal(typeof updateSample.at(-1)?.payload?.idle, 'boolean');
+  assert.equal(typeof updateSample.at(-1)?.payload?.queue_length, 'number');
+
+  // 5. Multi-process Windows NTFS lock contention stress test (6 procs x 60 iters = 360 locks, 0 EPERM)
+  const stressScript = `
+    import { withSwarmLockSync } from ${JSON.stringify(new URL('../src/swarm_lock.mjs', import.meta.url).href)};
+    const home = process.argv[1];
+    for (let i = 0; i < 60; i++) {
+      withSwarmLockSync(home, 'stress-fx', () => {});
+    }
+  `;
+  await Promise.all(Array.from({ length: 6 }, () =>
+    exec(process.execPath, ['--input-type=module', '-e', stressScript, home], { timeout: 30000 })));
+});

@@ -24,8 +24,8 @@ AgoraCode is designed as a **local-first, zero-dependency** Cross-Swarm orchestr
 ### 1. Loopback-Only Daemon & Browser Isolation
 - The HTTP/SSE server binds strictly to `127.0.0.1` — never `0.0.0.0`.
 - **DNS rebinding protection:** Foreign `Host` headers are rejected with `403`.
-- **CSRF & cross-port isolation:** Browser `Origin` headers must match the exact loopback scheme and port; `Sec-Fetch-Site: cross-site` requests to `/api/*` are blocked; mutating API routes (`POST`, `PATCH`, `PUT`) enforce an exact `Content-Type: application/json` media type.
-- **Content Security Policy:** HTML responses enforce `default-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+- **CSRF & cross-port isolation:** Browser `Origin` headers must match the exact loopback scheme and port; `Sec-Fetch-Site: cross-site` requests to `/api/*` are blocked; JSON-body mutating API routes (`POST`, `PATCH`, `PUT`) enforce an exact `Content-Type: application/json` media type, and all mutating routes (`POST`, `PATCH`, `PUT`, `DELETE`) require same-origin browser headers or the daemon token.
+- **Content Security Policy:** HTML responses enforce `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'` and `X-Frame-Options: DENY`.
 - **Daemon identity verification:** MCP/CLI clients verify running daemon ownership using an HMAC nonce challenge tied to the daemon token and `CROSS_SWARM_HOME` fingerprint.
 
 ### 2. Credential & Environment Hygiene

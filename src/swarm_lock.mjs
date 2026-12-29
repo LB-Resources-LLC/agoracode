@@ -8,9 +8,29 @@ const sleep = new Int32Array(new SharedArrayBuffer(4));
 const heldSyncLocks = new Set();
 const RETRY_MS = 25;
 const LOCK_WAIT_MS = 2000;
+const WINDOWS = process.platform === 'win32';
+const TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+function isTransientWindowsLockError(error) {
+  return WINDOWS && TRANSIENT_LOCK_CODES.has(error?.code);
+}
+
+function removeLockFile(file) {
+  try {
+    rmSync(file, { force: true, maxRetries: 5, retryDelay: 10 });
+  } catch (error) {
+    if (!isTransientWindowsLockError(error) && error?.code !== 'ENOENT') throw error;
+  }
+}
 
 function readOwner(file) {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
+  let stat;
+  try {
+    stat = lstatSync(file, { throwIfNoEntry: false });
+  } catch (error) {
+    if (isTransientWindowsLockError(error)) return null;
+    throw error;
+  }
   if (!stat) return null;
   if (!stat.isFile()) throw new Error('Swarm lock must be a regular file.');
   let fd;
@@ -23,7 +43,7 @@ function readOwner(file) {
     }
     return { pid: owner?.pid, time: owner?.time ?? mtimeMs, generation: `${ino}-${ctimeMs}-${owner?.nonce ?? ''}` };
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (error.code === 'ENOENT' || isTransientWindowsLockError(error)) return null;
     throw error;
   } finally {
     if (fd !== undefined) closeSync(fd);
@@ -35,6 +55,7 @@ function tryLock(file) {
   try {
     fd = openSync(file, 'wx', 0o600);
   } catch (error) {
+    if (isTransientWindowsLockError(error)) return {};
     if (error.code !== 'EEXIST') throw error;
     const owner = readOwner(file);
     if (owner?.pid === process.pid) return { local: true };
@@ -43,7 +64,7 @@ function tryLock(file) {
       const claim = tryLock(`${file}.reclaim`);
       if (claim.release) {
         try {
-          if (readOwner(file)?.generation === owner.generation) rmSync(file, { force: true });
+          if (readOwner(file)?.generation === owner.generation) removeLockFile(file);
         } finally {
           claim.release();
         }
@@ -55,11 +76,11 @@ function tryLock(file) {
     writeFileSync(fd, JSON.stringify({ pid: process.pid, time: Date.now(), nonce: randomUUID() }));
   } catch (error) {
     closeSync(fd);
-    rmSync(file, { force: true });
+    removeLockFile(file);
     throw error;
   }
   closeSync(fd);
-  return { release: () => rmSync(file, { force: true }) };
+  return { release: () => removeLockFile(file) };
 }
 
 function lockPath(homeDir, swarmId) {

@@ -861,7 +861,7 @@ export class SwarmEngine extends EventEmitter {
     const provider_alerts = (state.alerts || []).filter((a) => !a.acknowledged);
     let bakeoff_report = null;
     if (state.bakeoff) {
-      try { bakeoff_report = this.getBakeoffReport(swarmId, { summary: true }); } catch { /* Report is unavailable. */ }
+      try { bakeoff_report = this.getBakeoffReport(swarmId, { summary: true, anonymized: state.phase === "sealed" }); } catch { /* Report is unavailable. */ }
     }
     const cursor = typeof board.cursor === "number"
       ? board.cursor
@@ -1211,14 +1211,27 @@ export class SwarmEngine extends EventEmitter {
       if (manifest.attempts.length !== workers.length || new Set(manifest.attempts.map(({ member }) => member)).size !== workers.length) {
         throw new Error("Bake-off candidate list differs from the registered swarm.");
       }
+      const seenTokens = new Set();
       for (const attempt of manifest.attempts) {
         const member = Object.hasOwn(state.members, attempt.member) && state.members[attempt.member];
         if (!member || member.attempt_id !== attempt.attempt_id || path.relative(attempt.repo_cwd, state.cwd) ||
             attempt.base_sha !== state.base_sha || path.relative(member.worktree, attempt.path)) {
           throw new Error("Bake-off attempt differs from the registered candidate.");
         }
-        attempt.blind_token = blindToken(swarmId, attempt);
+        const token = blindToken(swarmId, attempt);
+        if (!/^blind_[a-z0-9_-]{8,}$/i.test(token) || seenTokens.has(token)) {
+          throw new Error("Bake-off blind tokens are malformed or duplicated.");
+        }
+        seenTokens.add(token);
+        attempt.blind_token = token;
         recordLineage(attempt, member);
+      }
+      if (Array.isArray(manifest.bakeoff.blind_order)) {
+        const validIds = new Set(manifest.attempts.map(({ attempt_id }) => attempt_id));
+        const order = manifest.bakeoff.blind_order;
+        if (order.length !== validIds.size || new Set(order).size !== validIds.size || order.some((id) => !validIds.has(id))) {
+          throw new Error("Bake-off blind_order is corrupted.");
+        }
       }
     } catch (error) {
       throw new EngineError(error.message, 409);
@@ -1243,8 +1256,6 @@ export class SwarmEngine extends EventEmitter {
     return this._withIdleBakeoff(swarmId, async (manifest) => {
       const { bakeoff, attempts } = manifest;
       if (attempts.some((attempt) => attempt.cleaned_up_at)) throw new EngineError("A candidate worktree has been collected.", 409);
-      bakeoff.tripwire_clean = false;
-      saveAttemptManifest(this.homeDir, manifest);
       const evidence = { ...bakeoff.evidence };
       let frozen;
       try {
@@ -1256,6 +1267,7 @@ export class SwarmEngine extends EventEmitter {
       } catch (error) {
         throw new EngineError(error.message);
       }
+      bakeoff.tripwire_clean = false;
       bakeoff.evidence = evidence;
       for (const attempt of attempts) {
         attempt.check_result = null;
@@ -1313,12 +1325,15 @@ export class SwarmEngine extends EventEmitter {
       }
       assertClean();
       gitOutput(bakeoff.repo_cwd, ["apply", "--3way", "--check", "-"], { input: patch });
-      bakeoff.applied_attempt_id = attempt.attempt_id;
+      bakeoff.applying_attempt_id = attempt.attempt_id;
       saveAttemptManifest(this.homeDir, manifest);
       try {
         gitOutput(bakeoff.repo_cwd, ["apply", "--3way", "-"], { input: patch });
+        bakeoff.applied_attempt_id = attempt.attempt_id;
+        delete bakeoff.applying_attempt_id;
+        saveAttemptManifest(this.homeDir, manifest);
       } catch (error) {
-        delete bakeoff.applied_attempt_id;
+        delete bakeoff.applying_attempt_id;
         saveAttemptManifest(this.homeDir, manifest);
         throw error;
       }
@@ -1791,8 +1806,15 @@ export class SwarmEngine extends EventEmitter {
     if (state.phase) {
       for (const member of Object.values(state.members)) {
         if (member.provider === "human" || member.killed || ["paused", "error"].includes(member.status)) continue;
-        const next = this._readPhaseBatch(swarmId, state, member).messages[0];
-        if (next) this._enqueueMember(swarmId, member.name, next.seq);
+        const batch = this._readPhaseBatch(swarmId, state, member).messages;
+        const wakeable = state.phase === "revealed"
+          ? batch.find((msg) =>
+              (typeof state.revealed_at_seq === "number" && msg.seq <= state.revealed_at_seq) ||
+              msg.all ||
+              (msg.mentions || []).includes(member.name) ||
+              (msg.channel_mentions || []).some((ch) => (member.channels || ["main"]).includes(ch)))
+          : batch[0];
+        if (wakeable) this._enqueueMember(swarmId, member.name, wakeable.seq);
       }
       this._drainQueue(swarmId);
       return;
@@ -1965,7 +1987,16 @@ export class SwarmEngine extends EventEmitter {
     do {
       const board = this.store.readBoard(swarmId, { since: cursor, limit: 2000, includePagination: true });
       for (const message of board.messages) {
-        if (seen.has(message.seq) || message.agent === member.name || (state.phase === "sealed" && message.seq !== 1)) continue;
+        if (seen.has(message.seq) || message.agent === member.name || message.agent === "system") continue;
+        if (state.phase === "sealed") {
+          if (message.seq !== 1) continue;
+          const targeted =
+            message.all ||
+            !(message.mentions?.length) ||
+            message.mentions.includes(member.name) ||
+            (message.channel_mentions || []).some((ch) => (member.channels || ["main"]).includes(ch));
+          if (!targeted) continue;
+        }
         if (messages.length === 200) return { messages, has_more: true };
         messages.push(message);
       }
@@ -1982,7 +2013,11 @@ export class SwarmEngine extends EventEmitter {
     if (state.phase !== "sealed" || this._evaluatingBakeoffs.has(swarmId)) {
       throw new EngineError("Reveal requires a sealed swarm outside evaluation.", 409);
     }
-    const updated = this._updateState(swarmId, (s) => { s.phase = "revealed"; });
+    const revealHead = this.store.readBoard(swarmId, { since: 0, limit: 1, tail: true }).head;
+    const updated = this._updateState(swarmId, (s) => {
+      s.phase = "revealed";
+      s.revealed_at_seq = revealHead;
+    });
     this.store.appendEvent(swarmId, { ts: nowIso(), type: "swarm_revealed", member: caller.trim(), summary: "Revealed sealed board" });
     this._emitUpdate(swarmId, "status", { status: updated.status, state: updated });
     if (!updated.paused && updated.status !== "completed") {
@@ -2263,10 +2298,18 @@ export class SwarmEngine extends EventEmitter {
   }
 
   _emitUpdate(swarmId, type, payload) {
+    const enriched =
+      payload && typeof payload === "object" && !Array.isArray(payload)
+        ? {
+            ...payload,
+            idle: this._isSwarmIdle(swarmId),
+            queue_length: (this._queues.get(swarmId) || []).length,
+          }
+        : payload;
     this.emit("update", {
       swarmId,
       type,
-      payload,
+      payload: enriched,
       ts: nowIso(),
     });
   }

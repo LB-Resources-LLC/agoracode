@@ -1053,8 +1053,12 @@ export async function runEvidenceCheck(command, { cwd, timeoutMs = 120_000, home
   const { secretNames } = resolveWorkerMcp({ homeDir });
   const env = { NoDefaultCurrentDirectoryInExePath: '1', CROSS_SWARM_DEPTH: '1' };
   for (const [name, value] of Object.entries(process.env)) {
-    if (EVIDENCE_ENV.has(name.toUpperCase()) && !secretNames.has(name.toUpperCase())) env[name] = value;
+    const upper = name.toUpperCase();
+    if (upper === 'PATH') continue;
+    if (EVIDENCE_ENV.has(upper) && !secretNames.has(upper)) env[name] = value;
   }
+  const safePath = pathDirectories(process.env).join(path.delimiter);
+  if (safePath) env.PATH = safePath;
   const shell = WINDOWS ? process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : '/bin/sh';
   if (!path.isAbsolute(shell)) throw new Error('Evidence shell must have an absolute path.');
 

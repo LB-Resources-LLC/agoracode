@@ -2,11 +2,29 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parentPort, Worker, workerData } from 'node:worker_threads';
+import { pathDirectories } from './executables.mjs';
 import { runEvidenceCheck } from './runners.mjs';
 import { captureWorktreePatch, diffRepoState, gitOutput, patchArchivePath, resolveBaseSha, withReplayWorktree, worktreeDiff } from './worktrees.mjs';
 
 const digest = (patch) => createHash('sha256').update(patch).digest('hex');
-const TEST_CONFIGS = ['package.json', 'pytest.ini', 'pyproject.toml', 'conftest.py', 'Makefile'];
+const TEST_CONFIG_BASENAMES = new Set([
+  'package.json', '.npmrc', '.yarnrc', '.yarnrc.yml', 'pytest.ini', 'pyproject.toml',
+  'conftest.py', 'setup.cfg', 'tox.ini', 'sitecustomize.py', 'usercustomize.py',
+  'makefile', 'gnumakefile', 'bunfig.toml', '.babelrc', 'go.work',
+]);
+const TEST_CONFIG_PATTERNS = [
+  /^(?:jest|vitest|babel)\.config\./i,
+  /^\.(?:mocharc|yarnrc)/i,
+];
+const TEST_CONFIG_DIRS = [/(?:^|\/)node_modules\/\.bin(?:\/|$)/i, /(?:^|\/)\.cargo(?:\/|$)/i];
+
+export function isProtectedConfigPath(filePath) {
+  const normalized = String(filePath || '').replaceAll('\\', '/');
+  if (!normalized) return false;
+  if (TEST_CONFIG_DIRS.some((re) => re.test(normalized))) return true;
+  const base = normalized.split('/').pop().toLowerCase();
+  return TEST_CONFIG_BASENAMES.has(base) || TEST_CONFIG_PATTERNS.some((re) => re.test(base));
+}
 
 export function normalizeEvidence(spec = {}) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('Evidence settings must be an object.');
@@ -36,10 +54,12 @@ export function normalizeEvidence(spec = {}) {
 export function evidenceFiles(repo, base, evidence) {
   const paths = new Set(evidence.frozenTestPaths ?? []);
   if (evidence.autoFreezeConfigs !== false) {
-    const configs = gitOutput(repo, ['--literal-pathspecs', 'ls-tree', '--name-only', '-z', base, '--', ...TEST_CONFIGS]);
-    for (const name of configs.split('\0').filter(Boolean)) paths.add(name);
+    const tracked = gitOutput(repo, ['--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', base]);
+    for (const name of tracked.split('\0').filter(Boolean)) {
+      if (isProtectedConfigPath(name)) paths.add(name);
+    }
   }
-  return { paths: [...paths], files: frozenFiles(repo, base, paths) };
+  return { paths: [...paths], files: frozenFiles(repo, base, paths), autoFreezeConfigs: evidence.autoFreezeConfigs !== false };
 }
 
 export function frozenFiles(repo, base, paths) {
@@ -70,12 +90,15 @@ function restoreFrozen(repo, checkout, files) {
   }
 }
 
-function touchedFrozen(changed, frozenPaths) {
-  return changed.some((file) => frozenPaths.some((frozen) => {
-    const candidate = file.toLowerCase();
-    const protectedPath = frozen.toLowerCase();
-    return candidate === protectedPath || candidate.startsWith(`${protectedPath}/`) || protectedPath.startsWith(`${candidate}/`);
-  }));
+function touchedFrozen(changed, frozenPaths, autoFreezeConfigs = false) {
+  return changed.some((file) => {
+    if (autoFreezeConfigs && isProtectedConfigPath(file)) return true;
+    return frozenPaths.some((frozen) => {
+      const candidate = file.toLowerCase();
+      const protectedPath = frozen.toLowerCase();
+      return candidate === protectedPath || candidate.startsWith(`${protectedPath}/`) || protectedPath.startsWith(`${candidate}/`);
+    });
+  });
 }
 
 function checkResult(patch) {
@@ -83,7 +106,7 @@ function checkResult(patch) {
     ...(patch ? { patch_hash: digest(patch) } : {}) };
 }
 
-async function replayAttempt(homeDir, tournament, patch, evidence, { paths, files }) {
+async function replayAttempt(homeDir, tournament, patch, evidence, { paths, files, autoFreezeConfigs = evidence.autoFreezeConfigs !== false }) {
   const started = Date.now();
   const result = checkResult(patch);
   const { repo_cwd: repo, base_sha: base, snapshot } = tournament;
@@ -96,7 +119,7 @@ async function replayAttempt(homeDir, tournament, patch, evidence, { paths, file
     await withReplayWorktree(repo, base, async (checkout, indexDir) => {
       if (patch.length) gitOutput(checkout, ['apply', '--index', '-'], { input: patch });
       const staged = gitOutput(checkout, ['diff', '--cached', '--name-only', '--no-renames', '-z', base]);
-      if (touchedFrozen(staged.split('\0').filter(Boolean), paths)) return failTamper();
+      if (touchedFrozen(staged.split('\0').filter(Boolean), paths, autoFreezeConfigs)) return failTamper();
       const before = worktreeDiff(repo, checkout, base, indexDir);
       result.diff_stat = before.diff_stat;
       if (!before.patch.equals(patch)) throw new Error('Evidence checkout does not match the candidate patch.');
@@ -134,7 +157,7 @@ async function evaluateAttempt(homeDir, swarmId, tournament, attempt, evidence, 
     artifact = captureWorktreePatch(homeDir, swarmId, attempt);
     attempt.patch_path = artifact.patch_path;
     const staged = gitOutput(attempt.path, ['diff', '--cached', '--name-only', '--no-renames', '-z', attempt.base_sha]);
-    if (touchedFrozen([...artifact.paths, ...staged.split('\0').filter(Boolean)], frozen.paths)) {
+    if (touchedFrozen([...artifact.paths, ...staged.split('\0').filter(Boolean)], frozen.paths, frozen.autoFreezeConfigs ?? evidence.autoFreezeConfigs !== false)) {
       attempt.check_result = { ...checkResult(artifact.patch), verdict: 'rejected_test_tamper',
         diff_stat: artifact.diff_stat, tripwire_clean: diffRepoState(tournament.repo_cwd, tournament.snapshot).clean,
         evidence: { frozen: { verdict: 'rejected_test_tamper' } } };
@@ -152,7 +175,14 @@ async function evaluateAttempt(homeDir, swarmId, tournament, attempt, evidence, 
 // server's event loop so health checks, SSE, and requests for other swarms stay live.
 function evidenceWorker(operation, args) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { bakeoffOperation: operation, args }, execArgv: [] });
+    const workerEnv = { ...process.env };
+    const canonicalPath = pathDirectories(process.env).join(path.delimiter);
+    if (canonicalPath) workerEnv.PATH = canonicalPath;
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { bakeoffOperation: operation, args },
+      env: workerEnv,
+      execArgv: [],
+    });
     worker.once('message', resolve);
     worker.once('error', reject);
     worker.once('exit', (code) => reject(new Error(`Bake-off evidence worker exited without a result (code ${code}).`)));

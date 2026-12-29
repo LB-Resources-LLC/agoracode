@@ -605,7 +605,7 @@
             <div class="field field-full">
               <label for="new-swarm-frozen-paths">Frozen Test Paths (comma or newline separated)</label>
               <textarea id="new-swarm-frozen-paths" class="textarea-input mono-input" rows="2" placeholder="tests/core.test.mjs&#10;tests/security.test.mjs"></textarea>
-              <span class="hint-text">Repo-relative paths restored verbatim from base HEAD before evaluation. Standard test-runner configs are auto-frozen.</span>
+              <span class="hint-text">Repo-relative paths restored verbatim from base HEAD before evaluation. Test-runner configs (including dotfiles like <code>.npmrc</code> and nested <code>package.json</code>/<code>conftest.py</code>) are blocked from candidate edits automatically.</span>
             </div>
             <div class="field">
               <label for="new-swarm-evidence-timeout">Evidence Timeout (ms)</label>

@@ -773,7 +773,7 @@
         return ha - hb || a.localeCompare(b);
       });
     workers.forEach((name, idx) => {
-      const alias = `Candidate ${idx + 1}`;
+      const alias = `Candidate ${idx < 26 ? String.fromCharCode(65 + idx) : idx + 1}`;
       toBlind.set(name, alias);
       toReal.set(alias, name);
     });
@@ -792,8 +792,10 @@
     for (const real of names) {
       const alias = blindMap.toBlind.get(real);
       const escaped = real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const re = new RegExp(`(^|[^A-Za-z0-9_@])@${escaped}(?![A-Za-z0-9_-])`, "gi");
-      out = out.replace(re, `$1@${alias}`);
+      const atRe = new RegExp(`(^|[^A-Za-z0-9_@])@${escaped}(?![A-Za-z0-9_-])`, "gi");
+      out = out.replace(atRe, `$1@${alias}`);
+      const bareRe = new RegExp(`(^|[^A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, "gi");
+      out = out.replace(bareRe, `$1${alias}`);
     }
     return out;
   }
@@ -2481,14 +2483,17 @@
           const inner = part
             .slice(3, -3)
             .replace(/^[a-zA-Z0-9_-]*\r?\n/, "");
-          return `<pre class="code-block"><code>${escapeHtml(inner)}</code></pre>`;
+          const safeInner = blindMap ? maskTextForBlind(inner, blindMap) : inner;
+          return `<pre class="code-block"><code>${escapeHtml(safeInner)}</code></pre>`;
         }
         // Split inline code spans
         const codeParts = part.split(/(`[^`\n]+`)/g);
         return codeParts
           .map((seg) => {
             if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
-              return `<code class="inline-code">${escapeHtml(seg.slice(1, -1))}</code>`;
+              const rawCode = seg.slice(1, -1);
+              const safeCode = blindMap ? maskTextForBlind(rawCode, blindMap) : rawCode;
+              return `<code class="inline-code">${escapeHtml(safeCode)}</code>`;
             }
             return formatInlineTokens(seg, membersMap, validSeqs, blindMap);
           })
@@ -2598,7 +2603,8 @@
       }
       if (query) {
         const dispAgent = displayMemberName(msg.agent, state, blindMap);
-        const hay = `${dispAgent} #${msg.seq} ${msg.text} ${(msg.tags || []).join(" ")}`.toLowerCase();
+        const searchableText = blindMap ? maskTextForBlind(msg.text, blindMap) : msg.text;
+        const hay = `${dispAgent} #${msg.seq} ${searchableText} ${(msg.tags || []).join(" ")}`.toLowerCase();
         if (!hay.includes(query)) return false;
       }
       return true;
@@ -4122,6 +4128,11 @@
       endpoint = "./api/bakeoffs";
       const checkCommand = dom.newSwarmCheckCmd?.value.trim() || "";
       const advCommand = dom.newSwarmAdvCmd?.value.trim() || "";
+      if (!checkCommand && !advCommand) {
+        showToast("Bake-Off requires a Check Command or Adversarial Command so a passing winner can be verified and applied.", "warn", 5500);
+        dom.newSwarmCheckCmd?.focus();
+        return;
+      }
       const frozenPaths = parseFrozenPathsInput(dom.newSwarmFrozenPaths?.value || "");
       const timeoutRaw = Number(dom.newSwarmEvidenceTimeout?.value);
       const timeoutMs =

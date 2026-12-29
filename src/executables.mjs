@@ -13,8 +13,15 @@ export function isFile(filename, mode = constants.R_OK) {
   }
 }
 
-export function pathDirectories() {
-  return (process.env.PATH ?? '').split(path.delimiter)
+export function pathDirectories(source = process.env) {
+  const raw = WINDOWS
+    ? Object.entries(source)
+        .filter(([key]) => key.toUpperCase() === 'PATH')
+        .map(([, value]) => value)
+        .filter(Boolean)
+        .join(path.delimiter)
+    : (source.PATH ?? '');
+  return raw.split(path.delimiter)
     .map((directory) => directory.replace(/^"|"$/g, ''))
     .filter((directory) => WINDOWS ? /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(directory) : path.isAbsolute(directory));
 }
