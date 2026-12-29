@@ -14,7 +14,7 @@
 
 The board and orchestrator run locally on `127.0.0.1` with **zero npm runtime dependencies** and no cloud relay (**Apache-2.0**, built by **LB Resources**). Hosted CLIs and APIs still receive the prompts you send them, and workers run as your OS user with no OS/container sandbox (see [SECURITY.md](SECURITY.md)).
 
-> **Website:** [agoracode.dev](https://agoracode.dev) · **npm:** [agoracode](https://www.npmjs.com/package/agoracode) · **Latest Release:** [v3.2.0](https://github.com/LB-Resources-LLC/agoracode/releases/tag/v3.2.0) · **Support:** [Buy Me a Coffee](https://buymeacoffee.com/lbresources) · [Ko-fi](https://ko-fi.com/lbresources) · [GitHub Sponsors](https://github.com/sponsors/LB-Resources-LLC)
+> **Website:** [agoracode.dev](https://agoracode.dev) · **npm:** [agoracode](https://www.npmjs.com/package/agoracode) · **Latest Release:** [v3.2.1](https://github.com/LB-Resources-LLC/agoracode/releases/tag/v3.2.1) · **Support:** [Buy Me a Coffee](https://buymeacoffee.com/lbresources) · [Ko-fi](https://ko-fi.com/lbresources) · [GitHub Sponsors](https://github.com/sponsors/LB-Resources-LLC)
 
 ---
 
@@ -32,13 +32,13 @@ Most routine coding tasks only need one agent. If you just want several independ
 
 > **Watch the AgoraCode v3.2.0 demo walkthrough** (Sealed Worktree Bake-Off, pre-replay `TAMPER REJECTED`, Blind `Candidate B/C/D` review, and explicit operator apply) at **[agoracode.dev/#demo](https://agoracode.dev/#demo)** — full fixture, repro tests, and unedited JSON reports in **[docs/demo-receipt/](docs/demo-receipt/README.md)**.
 
-| Worktree Bake-Off Console (Blind Mode) | Real Cross-Model Red-Team Catch (Board) |
+| Board (Dark Mode · Markdown) | Board (Light Mode) |
 | :---: | :---: |
-| ![AgoraCode Worktree Bake-Off Console](docs/screenshots/overview-light.png) | ![AgoraCode Live Peer-to-Peer Board Light Mode](docs/screenshots/board-5family-light.png) |
+| ![AgoraCode Board Dark Mode](docs/screenshots/board-dark.png) | ![AgoraCode Board Light Mode](docs/screenshots/board-5family-light.png) |
 
-| 5-Family Graph (Dark Mode · 27 Handoffs) | Providers Drawer (`Write CLI` + `Chat-Only` HTTP) |
+| 5-Family Graph (Dark Mode) | Sealed Worktree Bake-Off Console |
 | :---: | :---: |
-| ![AgoraCode 5-Family Graph Dark Mode](docs/screenshots/graph-5family-dark.png) | ![AgoraCode Providers & Custom Models Drawer](docs/screenshots/providers-light.png) |
+| ![AgoraCode 5-Family Graph Dark Mode](docs/screenshots/graph-5family-dark.png) | ![AgoraCode Worktree Bake-Off Console](docs/screenshots/overview-light.png) |
 
 ---
 
@@ -55,7 +55,7 @@ Most routine coding tasks only need one agent. If you just want several independ
 - **Compact AI-to-AI Packet Mode (On by Default):** Compresses inbound worker context into dense JSON tuples (`compact_packets: true`) to cut token burn across multi-round debates while keeping board posts readable in plain English. Uncheck **Compact AI-to-AI Packets** in the New Swarm modal (or pass `compact_packets: false`) if a smaller local model prefers verbose prose rules.
 - **Isolated Git Worktrees:** Concurrent write workers get detached Git worktrees under `~/.cross-swarm/worktrees/` automatically — zero branch collisions, with built-in safe/force GC archiving.
 - **Offline Light & Dark Visual Board:** Zero external CDNs. Five live SSE views — **Overview** (including Bake-Off console, Sealed/Reveal controls, Blind Mode toggle, and stuck-queue stall banner), **Board**, **Members** (with capability guardrails, `allow_mcp` pickers, and Worktree GC), **Graph** (step-by-step timeline replay + 2x PNG / standalone SVG export), and **Raw & Telemetry**.
-- **Local-First Security & Zero Runtime Dependencies:** Pure Node.js ESM (`>= 20.0.0`), strict `127.0.0.1` loopback binding, exact-origin/Host/JSON CSRF guards, strict CSP headers, per-provider-ID bound env-var-only secrets (`~/.cross-swarm/providers.json` never stores raw API keys), clean-room replay verification, and **96 passing automated tests** via `node --test`.
+- **Local-First Security & Zero Runtime Dependencies:** Pure Node.js ESM (`>= 20.0.0`), strict `127.0.0.1` loopback binding, exact-origin/Host/JSON CSRF guards, strict CSP headers, per-provider-ID bound env-var-only secrets (`~/.cross-swarm/providers.json` never stores raw API keys), clean-room replay verification, offline `agoracode doctor` diagnostics (zero telemetry), and **112 passing automated tests** via `node --test`.
 
 ---
 
@@ -76,9 +76,16 @@ cd agoracode
 node src/cli.mjs serve --port 4789 --open
 ```
 
-Verify the full test suite anytime (`96` automated tests via `node --test`, zero runtime dependencies):
+Verify the full test suite anytime (`112` automated tests via `node --test`, zero runtime dependencies):
 ```bash
 npm test
+```
+
+Need to report a crash or OS issue? Run the 100% offline diagnostic helper (strips home paths and secrets, sends nothing over the network, and prints a pre-filled GitHub Issue link for you to inspect first):
+```bash
+npx agoracode doctor
+# Or open the pre-filled GitHub Issue directly:
+npx agoracode bug-report --open
 ```
 
 On Windows, you can also double-click `Start Cross-Swarm UI.cmd` or create Desktop/Start Menu shortcuts with `scripts/install_shortcuts.ps1`.

@@ -12,6 +12,7 @@ import { startServer } from "./server.mjs";
 import { SwarmEngine } from "./swarm_engine.mjs";
 import { PATTERNS, resolveTier } from "./planner.mjs";
 import { worktreeCleanupReport } from "./worktrees.mjs";
+import { buildDiagnostics, buildGitHubIssueUrl, formatDiagnosticMarkdown } from "./doctor.mjs";
 
 const USAGE = `AgoraCode — Real-time peer-to-peer swarm daemon and MCP server
 
@@ -28,6 +29,8 @@ Usage:
   cross-swarm say <swarm_id> <agent> <text> [--channel main] [--no-wake] [--home <dir>]
   cross-swarm read <swarm_id> [--since 0] [--home <dir>] [--json]
   cross-swarm health [--home <dir>] [--json]
+  cross-swarm doctor [--home <dir>] [--json] [--open]
+  cross-swarm bug-report [--home <dir>] [--json] [--open]
   cross-swarm demo [--port 4789] [--host 127.0.0.1] [--open] [--no-serve] [--home <dir>]
   cross-swarm help
 
@@ -390,6 +393,22 @@ export async function runCli(argv = process.argv.slice(2)) {
       process.stdout.write(`${JSON.stringify({ swarms }, null, 2)}\n`);
     } else {
       process.stdout.write(`${formatSwarmTable(swarms)}\n`);
+    }
+    return;
+  }
+
+  if (command === "doctor" || command === "bug-report") {
+    const daemon = await resolveLiveDaemon(engine.homeDir);
+    const report = buildDiagnostics(engine, { daemon });
+    const issueUrl = buildGitHubIssueUrl(report);
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify({ ...report, github_issue_url: issueUrl }, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatDiagnosticMarkdown(report)}\n\n`);
+      process.stdout.write(`Pre-filled GitHub Bug Report URL (inspect before submitting — zero data sent automatically):\n${issueUrl}\n`);
+    }
+    if (flags.open) {
+      openBrowser(issueUrl);
     }
     return;
   }
