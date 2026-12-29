@@ -282,7 +282,8 @@ describe('Git worktrees', () => {
     const branch = git(repo, 'branch', '--show-current');
     const workspace = prepareWorkspace(options);
     const expected = path.join(realpathSync.native(home), 'worktrees', 'sw-1', 'sol');
-    assert.deepEqual(workspace, { cwd: expected, worktree: expected, branch: null, fallbackReason: null });
+    assert.match(workspace.attempt_id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(workspace, { cwd: expected, worktree: expected, branch: null, fallbackReason: null, base_sha: head, attempt_id: workspace.attempt_id });
     assert.equal(isGitRepo(workspace.cwd), true);
     assert.equal(git(workspace.cwd, 'rev-parse', 'HEAD'), head);
     assert.equal(git(workspace.cwd, 'branch', '--show-current'), '');
@@ -333,8 +334,8 @@ describe('Git worktrees', () => {
     mkdirSync(plain);
     assert.equal(isGitRepo(plain), false);
     assert.deepEqual(prepareWorkspace({ cwd: plain, swarmId: 'safe', memberName: 'sol', isolation: 'worktree' }),
-      { cwd: plain, worktree: null, branch: null, fallbackReason: 'Workspace is not a Git repository; falling back to inherit.' });
-    assert.deepEqual(prepareWorkspace({ cwd: repo }), { cwd: repo, worktree: null, branch: null, fallbackReason: null });
+      { cwd: plain, worktree: null, branch: null, fallbackReason: 'Workspace is not a Git repository; falling back to inherit.', base_sha: null });
+    assert.deepEqual(prepareWorkspace({ cwd: repo }), { cwd: repo, worktree: null, branch: null, fallbackReason: null, base_sha: git(repo, 'rev-parse', 'HEAD') });
     const options = { cwd: repo, swarmId: 'safe', memberName: 'sol', isolation: 'worktree' };
     assert.throws(() => prepareWorkspace({ ...options, swarmId: '../other' }), /Invalid swarmId/);
     assert.throws(() => prepareWorkspace({ ...options, memberName: '..\\other' }), /Invalid memberName/);

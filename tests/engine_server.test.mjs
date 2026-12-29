@@ -340,7 +340,7 @@ describe("HTTP API & SSE server", () => {
     // 3. POST /api/swarms (paused/manual auto_start=false so we control events deterministically)
     const createRes = await fetch(`${base}/api/swarms`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: JSON.stringify({
         title: "HTTP Test Swarm",
         pattern: "focused",
@@ -406,7 +406,7 @@ describe("HTTP API & SSE server", () => {
     // 6. Add member, rename title, pause, resume, switch_model, kill, post message, read raw
     const addRes = await fetch(`${base}/api/swarms/${swarm.id}/members`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: JSON.stringify({
         name: "fable-extra",
         provider: "mock",
@@ -419,7 +419,7 @@ describe("HTTP API & SSE server", () => {
 
     const renameRes = await fetch(`${base}/api/swarms/${swarm.id}/control`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: JSON.stringify({ action: "title", title: "Renamed Swarm" }),
     });
     assert.equal(renameRes.status, 200);
@@ -427,7 +427,7 @@ describe("HTTP API & SSE server", () => {
 
     const pauseRes = await fetch(`${base}/api/swarms/${swarm.id}/control`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: JSON.stringify({ action: "pause" }),
     });
     assert.equal(pauseRes.status, 200);
@@ -437,7 +437,7 @@ describe("HTTP API & SSE server", () => {
       `${base}/api/swarms/${swarm.id}/members/fable-extra`,
       {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
         body: JSON.stringify({ action: "kill" }),
       },
     );
@@ -446,7 +446,7 @@ describe("HTTP API & SSE server", () => {
 
     const postRes = await fetch(`${base}/api/swarms/${swarm.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: JSON.stringify({ text: "Status check while paused" }),
     });
     assert.equal(postRes.status, 201);
@@ -469,7 +469,7 @@ describe("HTTP API & SSE server", () => {
     // 7. POST /api/swarms/demo (requires strict application/json to block empty-body CSRF)
     const demoRes = await fetch(`${base}/api/swarms/demo`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: "{}",
     });
     assert.equal(demoRes.status, 201);
@@ -479,7 +479,7 @@ describe("HTTP API & SSE server", () => {
     // 8. Error responses (400, 404, 405, 413)
     const badJson = await fetch(`${base}/api/swarms`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: "{not-json",
     });
     assert.equal(badJson.status, 400);
@@ -487,13 +487,13 @@ describe("HTTP API & SSE server", () => {
     const notFound = await fetch(`${base}/api/swarms/does-not-exist`);
     assert.equal(notFound.status, 404);
 
-    const badMethod = await fetch(`${base}/api/meta`, { method: "DELETE" });
+    const badMethod = await fetch(`${base}/api/meta`, { method: "DELETE", headers: { "X-Cross-Swarm-Token": started.token } });
     assert.equal(badMethod.status, 405);
     assert.equal(badMethod.headers.get("allow"), "GET");
 
     const tooBig = await fetch(`${base}/api/swarms`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Cross-Swarm-Token": started.token },
       body: JSON.stringify({ title: "x".repeat(1024 * 1024 + 64) }),
     });
     assert.equal(tooBig.status, 413);

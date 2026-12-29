@@ -1,5 +1,28 @@
 # AgoraCode
 
+### Direct runs and bake-offs in 3.2
+
+```sh
+cross-swarm run spec.json --watch --jsonl
+cross-swarm run --goal "Review the implementation" --team sol-high,sonnet-high --watch
+cross-swarm attach SWARM_ID --follow
+cross-swarm bakeoff SWARM_ID --evaluate --anonymize
+cross-swarm bakeoff SWARM_ID --apply ATTEMPT_ID
+cross-swarm gc --swarm SWARM_ID --force --json
+```
+
+`run` reuses the verified local daemon when available. Without it, or with `--no-daemon`, the CLI hosts the run until the workers settle. Ctrl-C detaches a daemon-backed watcher and pauses a locally hosted run. A successful completion or idle result exits `0`, a pause or round limit exits `2`, and an error exits `1`. A spec may supply a stable `idempotency_key` to reuse the same swarm on a retry. `budget_tokens` is checked after each turn using reported non-cached input plus output tokens. Already-running turns may take total usage past the threshold.
+
+Set `"bakeoff": true` in a run spec to start sealed contestants in fresh detached worktrees. Start from a clean checkout at the intended base commit. The spec may include `checkCommand`, `frozenTestPaths`, `adversarialCommand`, and `timeoutMs`. Evaluation exports patches, rejects candidate changes to frozen tests, restores those files from the pinned commit, and records acceptance, adversarial, and checkout evidence. Remove repository-ignored files before evaluation. Evidence commands may generate ignored caches and build output as long as the exported patch stays intact. Patch capture includes untracked files excluded solely by the user's Git excludes file. Copy the selected `attempt_id` directly from the anonymized report and explicitly apply it to the clean checkout at the pinned base.
+
+Ledger-backed worktrees, including those of killed members, stay available until GC. GC saves an archive before removing a managed detached checkout. By default GC retains worktrees with ignored files. `--force` collects dirty attempts and discards repository-ignored files that fall outside the archive. Reports identify an unevaluated GC archive with `patch_verified: false`.
+
+Workers may specify `allow_mcp` as a list of names from `<CROSS_SWARM_HOME>/worker-mcp.json`. For example, `{"profiles":{"docs":{"command":"node","args":["/opt/tools/docs-mcp.mjs"],"env":["DOCS_TOKEN"],"read_safe":true}}}` permits `allow_mcp: ["docs"]` for Claude and Codex. The default list is empty. Other adapters reject nonempty lists until their configuration isolation is verified.
+
+On Windows, Codex workers skip user MCP servers via `--ignore-user-config` while forwarding only the user's `[windows].sandbox` setting (`elevated` or `unelevated`) so read-only PowerShell execution continues working cleanly.
+
+Sealing controls what the runner sends in worker prompts. The local board and any sibling worktrees accessible to the same OS user remain visible. See [Security Policy](SECURITY.md) for the trust boundary.
+
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org/)

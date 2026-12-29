@@ -1,6 +1,6 @@
-# Cross-Swarm Architecture & Shared Module Contract
+# AgoraCode Cross-Swarm Architecture & Shared Module Contract
 
-Zero-dependency Node.js 24+ ESM package (`"type": "module"`). Runs on Windows (and macOS/Linux) with `node:http`, `node:child_process`, `node:fs`, `node:crypto`, `node:test`.
+Zero-dependency Node.js 20+ ESM package (`"type": "module"`). Runs on Windows, macOS, and Linux with `node:http`, `node:child_process`, `node:fs`, `node:crypto`, and `node:test`.
 
 ## Data Root
 Default: `process.env.CROSS_SWARM_HOME || path.join(os.homedir(), ".cross-swarm")`
@@ -59,10 +59,10 @@ Exports:
 ## Module 2 — `src/worktrees.mjs` (Owned by Worker 1: Sol)
 Exports:
 - `isGitRepo(cwd: string) -> boolean`
-- `prepareWorkspace({ cwd, swarmId, memberName, isolation = "inherit" }) -> { cwd: string, worktree: string | null, branch: string | null }`
-  - `"inherit"` returns `{ cwd, worktree: null, branch: null }`.
-  - `"worktree"` creates a detached git worktree under `<HOME>/worktrees/<swarmId>/<memberName>` at `HEAD` (never touches existing branches or pushes), falling back cleanly to `inherit` if `cwd` is not a git repo.
-- `removeWorktree({ repoCwd, worktree }) -> boolean` (safely detaches/removes only worktrees under `<HOME>/worktrees/`).
+- `prepareWorkspace({ cwd, swarmId, memberName, isolation, baseSha, freshPath, failClosed })` returns the resolved base SHA and, for detached worktrees, an attempt ID. Bake-offs require a fresh worktree for each contestant at the clean main checkout's HEAD.
+- The per-swarm manifest under `<HOME>/worktrees/<swarmId>/` records attempts, patch paths, evidence, and cleanup timestamps. GC persists the cleanup archive before asking Git to remove an attempt.
+- Patch capture ignores the user's Git excludes file so that it includes files excluded only by that file. Evaluation checks for repository-ignored content before launching evidence and compares the candidate patch after the checks. GC retains ignored content unless the operator explicitly uses `--force`, which discards it after the archive is saved.
+- `removeWorktree({ repoCwd, worktree, force })` requires an absolute, registered, detached worktree under the managed root. Force permits dirty removal after the GC archive step and preserves the same path checks.
 
 ## Module 3 — `src/runners.mjs` (Owned by Worker 1: Sol)
 Pluggable provider adapter registry (subscription-only; strips API key env vars `OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTIGRAVITY_API_KEY`).
@@ -77,11 +77,12 @@ Exports:
 - `runProviderTurn({ provider, model, effort, mode = "write", cwd, prompt, sessionId = null, timeoutMs = 420000, signal, onActivity }) -> Promise<{ ok, rc, sessionId, text, tokens: { input, cache_read, output }, turns, wallMs, error }>`
   - Live `onActivity({ kind, summary })` callback fired as JSONL / `stream-json` events arrive!
   - Uses verified flags:
-    - `codex`: `node <codex.js> exec [resume <sessionId>] -m <model> -c model_reasoning_effort="<effort>" -c service_tier="default" -c forced_login_method="chatgpt" -c mcp_servers.peer_bridge.enabled=false [--json] [-C <cwd> -s workspace-write|read-only] --skip-git-repo-check -` (prompt via stdin).
-    - `claude`: `<claude.exe> -p --model <model> [--effort <effort>] --output-format stream-json --verbose --permission-mode acceptEdits|plan --permission-prompts none --strict-mcp-config --mcp-config <worker-mcp.json if exists> --disallowedTools Agent,Task --settings '{"fastMode":false,"forceLoginMethod":"claudeai"}' [--resume <sessionId>]` (prompt via stdin; when `mode === "write"`, also pass `--allowedTools Read,Write,Edit,Glob,Grep,Bash`).
+    - `codex` takes the prompt on stdin. It selects the worker's sandbox mode, skips user configuration, disables apps and plugins, and passes allowlisted MCP server options with `-c`.
+    - `claude` takes the prompt on stdin. It selects `acceptEdits` or `plan`, loads a temporary strict MCP config, and adds approved MCP tool patterns to the write-mode tool list. The runner removes the temp config even on failure.
     - `agy`: `<agy.exe> --model <model> --mode accept-edits|plan --output-format stream-json [--resume <sessionId>] -p <prompt>` (cwd set via `spawn` options).
     - `mock`: simulates realistic multi-step tool activity (`Reading spec`, `Editing module`, `Running tests`), emits `onActivity`, returns realistic `@mention` replies (including Maker <-> Breaker ping-pong and `[done]`).
   - Supports cancellation via `AbortSignal` (`signal`) cleanly terminating the child process tree on Windows.
+  - Worker launches carry `CROSS_SWARM_DEPTH=1`. Named MCP servers receive the same marker. Model switches and automatic failover revalidate profile compatibility before dispatch.
 
 ---
 
@@ -96,6 +97,8 @@ Exports:
     - Any post addressing `@member` (or `@all` / `@#channel`) queues that member if alive and not paused.
     - Respects `max_concurrent`, `max_rounds`, and `[done]` / `[pass_clean]` stop signals.
     - Builds each worker's turn prompt from unread board posts since `last_read_seq` + clear P2P posting instructions (`@name` to hand off to peers, `[done]` when finished).
+    - Sealed workers receive the kickoff and their own posts. Reveal queues each worker's previously hidden posts in board order using a per-member set of delivered sequences. The runner defers posts that do not fit and sends a single oversized post in ordered fragments.
+    - The engine checks `budget_tokens` after each turn using reported non-cached input and output. Turns already in flight may take usage past the threshold.
     - Emits `"update"` SSE events (`{ swarmId, type, payload }`) on every post, member status change, live activity tick, and token update!
 
 ## Module 5 — `src/server.mjs`, `src/mcp_server.mjs`, `src/cli.mjs` (Owned by Worker 2: Neon)
@@ -115,7 +118,8 @@ Exports:
 - `src/mcp_server.mjs`:
   - Zero-dependency stdio JSON-RPC 2.0 MCP server exposing: `xswarm_list`, `xswarm_create`, `xswarm_post`, `xswarm_read`, `xswarm_wait`, `xswarm_add_member`, `xswarm_control`, `xswarm_providers`.
 - `src/cli.mjs`:
-  - Subcommands: `serve [--port 4789] [--open]`, `mcp`, `list`, `demo`.
+  - `run` accepts a JSON spec or a goal, reuses a verified daemon, and hosts the run locally when needed. `attach --follow` streams stored messages then follows the cursor. `bakeoff` evaluates, reports, or applies an explicitly selected passing patch. `gc` archives and collects managed attempts.
+  - Daemon mutations use the control token or same-origin browser checks. Local reads remain available to the operator's OS user. See [Security Policy](SECURITY.md) for the scope of sealing and the checkout tripwire.
 
 ---
 

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { assertTopLevel } from "./recursion.mjs";
 import { fileURLToPath } from "node:url";
 import { computeGraph, computeProviderTotals } from "./board.mjs";
 import { daemonFetch, resolveLiveDaemon } from "./daemon_client.mjs";
@@ -592,6 +593,9 @@ async function executeViaDaemon(daemon, name, args = {}) {
 }
 
 export async function executeToolCall(engine, name, args = {}, { useDaemonProxy = false } = {}) {
+  if (["xswarm_create", "xswarm_add_member", "xswarm_control", "xswarm_post"].includes(name)) {
+    assertTopLevel();
+  }
   if (useDaemonProxy && engine?.homeDir) {
     const daemon = await resolveLiveDaemon(engine.homeDir);
     if (daemon) {

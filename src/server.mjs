@@ -384,18 +384,18 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
     }
   }
 
-  function requireProviderControl(req) {
+  function requireControl(req) {
     if (isTokenAuthorized(req)) return;
     const host = String(req.headers.host || "").toLowerCase();
     const origin = String(req.headers.origin || "").toLowerCase();
     const fetchSite = req.headers["sec-fetch-site"];
-    if (!host || origin !== `http://${host}` || (fetchSite && fetchSite !== "same-origin")) {
-      throw new HttpError(403, "Provider changes require the same-origin UI or the daemon token.");
+    if (!host || origin !== `http://${host}` || (authToken ? fetchSite !== "same-origin" : fetchSite && fetchSite !== "same-origin")) {
+      throw new HttpError(403, "Changes require the same-origin UI or the daemon token.");
     }
   }
 
-  function openSseStream(req, res, swarmId) {
-    const initialSnapshot = engine.getSnapshot(swarmId);
+  function openSseStream(req, res, swarmId, notifyOnly = false) {
+    const initialSnapshot = notifyOnly ? engine.store.loadMembers(swarmId) : engine.getSnapshot(swarmId);
     if (!initialSnapshot) {
       sendJson(res, 404, { error: `Swarm "${swarmId}" not found.` });
       return;
@@ -411,14 +411,14 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
     const writeEvent = (eventName, data) => {
       if (res.writableEnded || res.destroyed) return;
       try {
-        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+        res.write(`event: ${eventName}\ndata: ${notifyOnly ? "{}" : JSON.stringify(data)}\n\n`);
       } catch {
         cleanup();
       }
     };
 
     const onUpdate = (ev) => {
-      if (ev.swarmId !== swarmId) return;
+      if (ev.swarmId !== swarmId || (notifyOnly && ev.type === "activity")) return;
       writeEvent(ev.type || "update", ev.payload ?? ev);
     };
 
@@ -460,7 +460,7 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       if (nextSig !== lastDiskSig) {
         if (Date.now() - localUpdateAt > 300) {
           lastDiskSig = nextSig;
-          const snap = engine.getSnapshot(swarmId);
+          const snap = notifyOnly ? engine.store.loadMembers(swarmId) : engine.getSnapshot(swarmId);
           if (snap) writeEvent("snapshot", snap);
         }
         // If inside the 300ms local-update window, leave lastDiskSig unchanged so a
@@ -475,6 +475,7 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       lastDiskSig = diskSig();
       onUpdate(ev);
     };
+    const onIdle = (id) => { if (id === swarmId) writeEvent("idle", {}); };
 
     let cleaned = false;
     const cleanup = () => {
@@ -483,6 +484,7 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       clearInterval(heartbeat);
       clearInterval(diskWatcher);
       engine.off("update", onUpdateTracked);
+      if (notifyOnly) engine.off("idle", onIdle);
       activeSseClients.delete(client);
       if (!res.writableEnded && !res.destroyed) {
         try {
@@ -497,6 +499,7 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
     activeSseClients.add(client);
 
     engine.on("update", onUpdateTracked);
+    if (notifyOnly) engine.on("idle", onIdle);
     res.on("close", cleanup);
     res.on("error", cleanup);
 
@@ -516,6 +519,10 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
     }
 
     // --- API Routes ---
+
+    if (authToken && !["GET", "HEAD", "OPTIONS"].includes(method) && pathname !== "/api/recommend") {
+      requireControl(req);
+    }
 
     // GET /api/health (zero-I/O liveness + optional HMAC nonce identity proof for MCP/CLI clients)
     if (pathname === "/api/health") {
@@ -545,7 +552,7 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       if (pathname === "/api/providers" || method !== "POST") {
         return sendMethodNotAllowed(res, pathname === "/api/providers" ? ["GET"] : ["GET", "POST"]);
       }
-      requireProviderControl(req);
+      if (!authToken) requireControl(req);
       const body = await readJsonBody(req);
       return sendJson(res, 200, engine.updateProviderSettings(body?.id, body));
     }
@@ -555,7 +562,7 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       const [, rawId, test] = providerRoute;
       const allowed = test ? ["POST"] : ["PUT", "DELETE"];
       if (!allowed.includes(method)) return sendMethodNotAllowed(res, allowed);
-      requireProviderControl(req);
+      if (!authToken) requireControl(req);
       const id = decodeSegment(rawId);
       if (test) {
         await readJsonBody(req);
@@ -611,6 +618,14 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
       return sendJson(res, 201, { swarm });
     }
 
+    if (pathname === "/api/bakeoffs" || pathname === "/api/gc") {
+      if (method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
+      const body = await readJsonBody(req);
+      if (pathname === "/api/bakeoffs") return sendJson(res, 201, { swarm: engine.createBakeoff(body) });
+      if (body.force !== undefined && typeof body.force !== "boolean") throw new HttpError(400, "force must be a boolean.");
+      return sendJson(res, 200, { attempts: engine.gcWorktrees(body) });
+    }
+
     // Routes under /api/swarms/:id/...
     const parts = pathname.split("/").filter(Boolean);
     if (parts[0] === "api" && parts[1] === "swarms" && parts.length >= 3) {
@@ -633,10 +648,30 @@ export function createServer(engine, { uiDir = DEFAULT_UI_DIR, authToken = null 
 
       const sub = parts[3];
 
+      if (parts.length === 4 && sub === "reveal") {
+        if (method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
+        await readJsonBody(req);
+        return sendJson(res, 200, { swarm: engine.revealSwarm(swarmId) });
+      }
+
+      if (sub === "bakeoff") {
+        if (parts.length === 4) {
+          if (method !== "GET") return sendMethodNotAllowed(res, ["GET"]);
+          return sendJson(res, 200, engine.getBakeoffReport(swarmId, { anonymized: url.searchParams.get("anonymize") === "true" }));
+        }
+        if (parts.length === 5 && ["evaluate", "apply"].includes(parts[4])) {
+          if (method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
+          const body = await readJsonBody(req);
+          const result = parts[4] === "evaluate" ? await engine.evaluateBakeoff(swarmId, body)
+            : engine.applyBakeoffWinner(swarmId, body.attempt_id);
+          return sendJson(res, 200, result);
+        }
+      }
+
       // GET /api/swarms/:id/stream
       if (parts.length === 4 && sub === "stream") {
         if (method !== "GET") return sendMethodNotAllowed(res, ["GET"]);
-        openSseStream(req, res, swarmId);
+        openSseStream(req, res, swarmId, url.searchParams.get("notify_only") === "true");
         return;
       }
 

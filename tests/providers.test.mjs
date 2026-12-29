@@ -63,7 +63,7 @@ test('provider settings, connection check, and compact swarm use the selected AP
   };
   const url = `${base}/api/custom-providers`;
   const mutation = (origin, body = config) => fetch(url, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin, 'Sec-Fetch-Site': 'same-origin' } : {}) },
     body: JSON.stringify(body),
   });
   assert.equal((await mutation()).status, 403);
@@ -83,13 +83,13 @@ test('provider settings, connection check, and compact swarm use the selected AP
   assert.equal((await readFile(path.join(homeDir, 'providers.json'), 'utf8')).includes('fixture-key-value'), false);
 
   const checked = await fetch(`${url}/fixture/test`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: '{}',
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, 'Sec-Fetch-Site': 'same-origin' }, body: '{}',
   });
   assert.equal((await checked.json()).ok, true);
   assert.deepEqual(requests[0], { method: 'GET', url: '/v1/models', auth: 'Bearer fixture-key-value', body: null });
 
   const create = await fetch(`${base}/api/swarms`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Cross-Swarm-Token': 'fixture-daemon-token' },
     body: JSON.stringify({
       goal: 'Review the fixture', initial_brief: '@reviewer Your first checkpoint.', compact_packets: true,
       pattern: 'custom', cwd: homeDir,

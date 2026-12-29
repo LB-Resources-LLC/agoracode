@@ -192,16 +192,17 @@ export async function resolveLiveDaemon(homeDir, { timeoutMs = 800, retries = 2 
 export function daemonFetch(daemon, method, pathname, body = null, timeoutMs = 15_000, extraHeaders = {}) {
   const effectiveTimeout = Math.max(100, Math.floor(Number(timeoutMs) || 15_000));
   const targetUrl = new URL(pathname, daemon.url);
+  if (targetUrl.origin !== new URL(daemon.url).origin) throw new Error("Daemon request must stay on the verified origin.");
   const transport = targetUrl.protocol === "https:" ? https : http;
   const payload = body !== null ? JSON.stringify(body) : null;
   const headers = {
+    ...extraHeaders,
     "X-Cross-Swarm-Token": daemon.token,
     Connection: "close",
-    ...extraHeaders,
   };
-  if (payload !== null) {
+  if (payload !== null || ["POST", "PATCH", "PUT"].includes(method)) {
     headers["Content-Type"] = "application/json";
-    headers["Content-Length"] = String(Buffer.byteLength(payload, "utf8"));
+    headers["Content-Length"] = String(Buffer.byteLength(payload ?? "", "utf8"));
   }
 
   return new Promise((resolve, reject) => {

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { defaultHome } from './board.mjs';
 import { runOpenAICompatible, testOpenAICompatible } from './openai_compatible.mjs';
 import { readProviderConfig } from './provider_config.mjs';
+import { codexMcpArgs, resolveWorkerMcp, withClaudeMcpConfig } from './worker_mcp.mjs';
 
 const WINDOWS = process.platform === 'win32';
 const PROJECT_DIR = fileURLToPath(new URL('../', import.meta.url));
@@ -441,15 +442,6 @@ function findOpenCodeBinary() {
     || executable(path.join(homedir(), '.opencode2', 'node_modules', '@opencode', 'cli', 'bin', 'opencode'))
     || executable(path.join(homedir(), '.opencode', 'bin', 'opencode'))
   );
-}
-
-function findWorkerMcpConfig(cwd) {
-  const candidates = [
-    process.env.CROSS_SWARM_WORKER_MCP_CONFIG, path.join(defaultHome(), 'worker-mcp.json'),
-    path.join(PROJECT_DIR, 'worker-mcp.json'),
-  ];
-  const configuration = candidates.find((candidate) => isFile(candidate));
-  return configuration ? path.resolve(configuration) : null;
 }
 
 export function probeProviders({ forceRefresh = false, configured = [] } = {}) {
@@ -985,10 +977,14 @@ function terminateProcess(child) {
   });
 }
 
-function runCli({ provider, bin, args, cwd, env, stdin, signal, onActivity, onChunk, plain = false }) {
+function runCli({ provider, bin, args, cwd, env, stdin, signal, onActivity, onChunk, plain = false,
+  maxOutput = MAX_PROVIDER_OUTPUT_CHARS, shell = false }) {
   return new Promise((resolve) => {
     const parser = plain ? null : createStreamParser(provider, onActivity);
-    const child = spawn(bin, args, { cwd, env, windowsHide: true, detached: !WINDOWS, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, {
+      cwd, env: { ...env, CROSS_SWARM_DEPTH: '1' }, shell,
+      windowsHide: true, detached: !WINDOWS, stdio: ['pipe', 'pipe', 'pipe'],
+    });
     let remainder = '';
     let stderr = '';
     let spawnError = '';
@@ -1020,8 +1016,8 @@ function runCli({ provider, bin, args, cwd, env, stdin, signal, onActivity, onCh
     child.stdout.on('data', (chunk) => {
       if (termination) return;
       outputLength += chunk.length;
-      if (outputLength > MAX_PROVIDER_OUTPUT_CHARS) {
-        spawnError = `${provider} CLI output exceeded 4 million characters`;
+      if (outputLength > maxOutput) {
+        spawnError = `${provider} output exceeded ${maxOutput} characters`;
         abort();
         return;
       }
@@ -1036,6 +1032,13 @@ function runCli({ provider, bin, args, cwd, env, stdin, signal, onActivity, onCh
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
+      if (termination) return;
+      outputLength += chunk.length;
+      if (outputLength > maxOutput) {
+        spawnError = `${provider} output exceeded ${maxOutput} characters`;
+        abort();
+        return;
+      }
       stderr = (stderr + chunk).slice(-8000);
     });
     child.stdin.on('error', (error) => {
@@ -1054,6 +1057,18 @@ function runCli({ provider, bin, args, cwd, env, stdin, signal, onActivity, onCh
   });
 }
 
+export async function runEvidenceCheck(command, { cwd, timeoutMs, homeDir }) {
+  const start = performance.now();
+  const { secretNames } = resolveWorkerMcp({ homeDir });
+  const env = Object.fromEntries(Object.entries(subscriptionEnv()).filter(([name]) => !secretNames.has(name.toUpperCase())));
+  const signal = AbortSignal.timeout(timeoutMs);
+  const result = await runCli({ provider: 'Evidence check', bin: command, args: [], cwd, env, signal,
+    shell: true, plain: true, maxOutput: 128_000 });
+  return { verdict: result.ok && !signal.aborted ? 'pass' : 'fail', exit_code: signal.aborted ? 124 : result.rc,
+    wall_ms: Math.round(performance.now() - start), output: result.text.slice(-8000),
+    error: signal.aborted ? 'Evidence check timed out' : result.error };
+}
+
 function unavailable(provider) {
   return { ok: false, rc: 1, turns: 0, error: `${provider} subscription CLI was not found` };
 }
@@ -1066,8 +1081,7 @@ const codex = {
     const bin = script ? process.execPath : findExecutable('codex');
     if (!bin) return unavailable('codex');
     // Installed Codex CLI requires -C and -s on parent `exec` BEFORE `resume <sessionId>`.
-    // Disable unrelated MCP servers via `-c mcp_servers={}` without `--ignore-user-config`
-    // (which blocks PowerShell execution on Windows under read-only sandbox).
+    // The empty table alone merges with the user file. Keep auth/session storage but skip that file.
     const args = script ? [script, 'exec'] : ['exec'];
     if (cwd) args.push('-C', cwd);
     args.push('-s', mode === 'write' ? 'workspace-write' : 'read-only');
@@ -1077,7 +1091,7 @@ const codex = {
     args.push(
       '-c', 'service_tier="default"',
       '-c', 'forced_login_method="chatgpt"',
-      '-c', 'mcp_servers={}',
+      ...codexMcpArgs(context.mcpServers),
       '--json', '--skip-git-repo-check', '-',
     );
     return runCli({ ...context, bin, args, stdin: prompt });
@@ -1086,20 +1100,20 @@ const codex = {
 
 const claude = {
   probe: () => findExecutable('claude'),
-  run(context) {
-    const { cwd, effort, mode, model, prompt, sessionId } = context;
+  async run(context) {
+    const { effort, mode, model, prompt, sessionId, mcpServers } = context;
     const bin = this.probe();
     if (!bin) return unavailable('claude');
     const args = ['-p', '--model', model];
     if (effort) args.push('--effort', effort);
     args.push('--output-format', 'stream-json', '--verbose', '--permission-mode', mode === 'write' ? 'acceptEdits' : 'plan',
-      '--permission-prompts', 'none', '--strict-mcp-config');
-    const mcp = findWorkerMcpConfig(cwd);
-    if (mcp) args.push('--mcp-config', mcp);
+      '--permission-prompts', 'none');
     args.push('--disallowedTools', 'Agent,Task', '--settings', '{"fastMode":false,"forceLoginMethod":"claudeai"}');
-    if (mode === 'write') args.push('--allowedTools', 'Read,Write,Edit,Glob,Grep,Bash');
     if (sessionId) args.push('--resume', sessionId);
-    return runCli({ ...context, bin, args, stdin: prompt });
+    return withClaudeMcpConfig(mode, mcpServers, (mcpArgs) => {
+      context.signal.throwIfAborted();
+      return runCli({ ...context, bin, args: [...args, ...mcpArgs], stdin: prompt });
+    });
   },
 };
 
@@ -1201,7 +1215,7 @@ const opencode = {
     const bin = this.probe();
     if (!bin) return unavailable('opencode');
     const args = buildOpenCodeArgs(context);
-    return runCli({ ...context, bin, args, env: opencodeDeclaredEnv(), stdin: context.prompt });
+    return runCli({ ...context, bin, args, stdin: context.prompt });
   },
 };
 
@@ -1275,7 +1289,7 @@ for (const [name, adapter] of Object.entries({ codex, claude, agy, gemini, grok,
 
 export async function runProviderTurn({
   provider, model, effort, mode = 'write', cwd, prompt, sessionId = null,
-  timeoutMs = 900_000, inactivityTimeoutMs = 240_000, signal, onActivity = () => {}, homeDir = defaultHome(),
+  timeoutMs = 900_000, inactivityTimeoutMs = 240_000, signal, onActivity = () => {}, homeDir = defaultHome(), allowMcp = [],
 }) {
   const start = performance.now();
   const fallback = PROVIDER_CATALOG.find((r) => r.provider === provider);
@@ -1313,10 +1327,14 @@ export async function runProviderTurn({
   let result;
   try {
     controller.signal.throwIfAborted();
+    const { servers, secretNames } = resolveWorkerMcp({ provider, mode, allowMcp, homeDir });
+    const baseEnv = provider === 'opencode' ? opencodeDeclaredEnv() : subscriptionEnv();
+    const env = Object.fromEntries(Object.entries(baseEnv).filter(([name]) =>
+      !secretNames.has(name.toUpperCase()) && name.toUpperCase() !== 'CROSS_SWARM_DEPTH'));
     const context = {
       provider, model: model ?? fallback?.model, effort: effort ?? fallback?.effort, mode, cwd,
       prompt, sessionId, signal: controller.signal, onActivity: trackedActivity, onChunk: resetInactivity,
-      env: subscriptionEnv(),
+      env: { ...env, CROSS_SWARM_DEPTH: '1' }, mcpServers: servers,
     };
     if (adapter) result = await adapter.run(context);
     else {
