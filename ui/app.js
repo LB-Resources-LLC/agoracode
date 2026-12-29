@@ -242,6 +242,7 @@ import {
     tablist: $("main-tablist"),
     tabButtons: Array.from(document.querySelectorAll('#main-tablist [role="tab"]')),
     overviewBadge: $("badge-overview"),
+    boardBadge: $("badge-board"),
     panels: {
       overview: $("panel-overview"),
       board: $("panel-board"),
@@ -1518,6 +1519,15 @@ import {
     dom.overviewBadge.textContent = errors ? String(errors) : "";
     dom.overviewBadge.setAttribute("aria-label", `${errors} members need attention`);
     dom.overviewBadge.classList.toggle("badge-alert", errors > 0);
+    if (dom.boardBadge) {
+      const msgCount = state
+        ? Math.max(app.snapshot?.messages?.length || 0, Number(state.post_count) || 0)
+        : 0;
+      dom.boardBadge.hidden = !state || msgCount === 0;
+      dom.boardBadge.textContent = msgCount ? String(msgCount) : "";
+      dom.boardBadge.setAttribute("aria-label", `${msgCount} ${msgCount === 1 ? "message" : "messages"}`);
+      dom.boardBadge.title = `${msgCount} ${msgCount === 1 ? "message" : "messages"}`;
+    }
   }
 
   function renderEmptyProviders() {
