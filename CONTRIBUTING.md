@@ -1,6 +1,6 @@
-# Contributing to Cross-Swarm
+# Contributing to AgoraCode
 
-Thank you for contributing to **Cross-Swarm** by **LB Resources**! We welcome bug reports, provider adapters, UI/UX refinements, cross-platform fixes, and documentation improvements.
+Thank you for contributing to **AgoraCode** (the Cross-Swarm engine by **LB Resources**)! We welcome bug reports, provider adapters, UI/UX refinements, cross-platform fixes, and documentation improvements.
 
 ## Core Design Principles
 
@@ -14,8 +14,8 @@ Thank you for contributing to **Cross-Swarm** by **LB Resources**! We welcome bu
 **Prerequisites:** Node.js `>= 20.0.0` (Node 24+ recommended) and Git.
 
 ```bash
-git clone https://github.com/LB-Resources-LLC/cross-swarm.git
-cd cross-swarm
+git clone https://github.com/LB-Resources-LLC/agoracode.git
+cd agoracode
 npm test
 npm start
 ```
@@ -48,4 +48,4 @@ npm start
 
 ## License
 
-By contributing to Cross-Swarm, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).
+By contributing to AgoraCode, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).

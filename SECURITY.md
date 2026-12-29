@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Cross-Swarm is maintained by **LB Resources** under the Apache 2.0 License. Security fixes are applied to the latest `3.x` release line:
+AgoraCode (Cross-Swarm engine) is maintained by **LB Resources** under the Apache 2.0 License. Security fixes are applied to the latest `3.x` release line:
 
 | Version | Supported |
 | ------- | --------- |
@@ -19,7 +19,7 @@ Please **do not** disclose security vulnerabilities in public GitHub issues.
 
 ## Security Architecture
 
-Cross-Swarm is designed as a **local-first, zero-dependency** orchestrator and enforces defense-in-depth boundaries by default:
+AgoraCode is designed as a **local-first, zero-dependency** Cross-Swarm orchestrator and enforces defense-in-depth boundaries by default:
 
 ### 1. Loopback-Only Daemon & Browser Isolation
 - The HTTP/SSE server binds strictly to `127.0.0.1` — never `0.0.0.0`.

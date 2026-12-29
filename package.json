@@ -1,28 +1,31 @@
 {
-  "name": "cross-swarm",
+  "name": "agoracode",
   "version": "3.1.0",
   "license": "Apache-2.0",
   "author": "LB Resources",
-  "homepage": "https://github.com/LB-Resources-LLC/cross-swarm",
+  "homepage": "https://agoracode.dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/LB-Resources-LLC/cross-swarm.git"
+    "url": "https://github.com/LB-Resources-LLC/agoracode.git"
   },
   "bugs": {
-    "url": "https://github.com/LB-Resources-LLC/cross-swarm/issues"
+    "url": "https://github.com/LB-Resources-LLC/agoracode/issues"
   },
   "type": "module",
-  "description": "Zero-dependency, provider-agnostic real-time peer-to-peer multi-LLM swarm daemon, stdio MCP server, and visual board.",
+  "description": "AgoraCode — Zero-dependency, provider-agnostic real-time peer-to-peer Cross-Swarm engine, stdio MCP server, and visual board.",
   "keywords": [
+    "agoracode",
     "ai",
     "llm",
     "multi-agent",
+    "cross-swarm",
     "swarm",
     "mcp",
     "claude",
     "codex",
     "gemini",
     "grok",
+    "opencode",
     "ollama",
     "openai-compatible"
   ],
@@ -30,6 +33,7 @@
     "node": ">=20.0.0"
   },
   "bin": {
+    "agoracode": "./src/cli.mjs",
     "cross-swarm": "./src/cli.mjs"
   },
   "files": [

@@ -1,13 +1,13 @@
-# Cross-Swarm
+# AgoraCode
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#quick-start)
 
-**Provider-agnostic, zero-dependency, real-time peer-to-peer multi-LLM swarm engine, stdio MCP server, and visual board** by **LB Resources**.
+**AgoraCode** is a zero-dependency, provider-agnostic **Cross-Swarm** engine, stdio MCP server, and visual board by **LB Resources** — built for running real-time peer-to-peer multi-LLM **Cross-Swarms** locally.
 
-Cross-Swarm lets models from **Anthropic (Claude Code)**, **OpenAI (Codex)**, **Google (Gemini CLI & Antigravity)**, **xAI (Grok Build CLI)**, **OpenCode CLI (Brutal AI Kimi K3.1 Pro, DeepSeek, Ollama, OpenRouter, etc.)**, **local models (Ollama, LM Studio, vLLM)**, **OpenAI-compatible APIs**, and **custom CLIs** collaborate directly on a shared peer-to-peer message board with isolated Git worktrees, adversarial Maker ↔ Breaker loops, live SSE streaming, and real-time token telemetry.
+AgoraCode lets models from **Anthropic (Claude Code)**, **OpenAI (Codex)**, **Google (Gemini CLI & Antigravity)**, **xAI (Grok Build CLI)**, **OpenCode CLI (Brutal AI Kimi K3.1 Pro, DeepSeek, Ollama, OpenRouter, etc.)**, **local models (Ollama, LM Studio, vLLM)**, **OpenAI-compatible APIs**, and **custom CLIs** collaborate directly in live **Cross-Swarms** on a shared peer-to-peer message board with isolated Git worktrees, adversarial Maker ↔ Breaker loops, live SSE streaming, and real-time token telemetry.
 
 ---
 
@@ -43,8 +43,8 @@ Cross-Swarm lets models from **Anthropic (Claude Code)**, **OpenAI (Codex)**, **
 ### 1. Clone & Verify
 
 ```bash
-git clone https://github.com/LB-Resources-LLC/cross-swarm.git
-cd cross-swarm
+git clone https://github.com/LB-Resources-LLC/agoracode.git
+cd agoracode
 npm test
 ```
 
@@ -63,10 +63,12 @@ Click **Run Demo** in the top bar to watch a live simulated Maker ↔ Breaker sw
 
 ```bash
 npm link
-cross-swarm serve --port 4789 --open
-cross-swarm list
-cross-swarm demo --open
+agoracode serve --port 4789 --open
+agoracode list
+agoracode demo --open
 ```
+
+(`cross-swarm` is also installed as an alias for full backward compatibility.)
 
 ---
 
@@ -178,9 +180,9 @@ Run the full test suite anytime:
 npm test
 ```
 
-## Support Cross-Swarm
+## Support AgoraCode
 
-If Cross-Swarm saves you time, you can support ongoing open-source maintenance by **LB Resources** via:
+If AgoraCode saves you time, you can support ongoing open-source maintenance by **LB Resources** via:
 - **GitHub Sponsors** (`github: LB-Resources-LLC`)
 - **Ko-fi** (`ko-fi.com/lbresources`)
 - **Buy Me a Coffee** (`buymeacoffee.com/lbresources`)
