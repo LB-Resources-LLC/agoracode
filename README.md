@@ -7,9 +7,9 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-lbresources-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/lbresources)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-lbresources-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/lbresources)
 
-### Stop trusting one AI to grade its own homework.
+### One AI is a bottleneck. Build a team across every model family.
 
-**AgoraCode** puts **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Grok Build**, **OpenCode (Brutal AI Kimi K3.1 Pro)**, **Antigravity**, **local Ollama / LM Studio / vLLM**, and **OpenAI-compatible APIs** in the same room — collaborating directly in real-time peer-to-peer **Cross-Swarms** with isolated Git worktrees, adversarial review loops, compact AI-to-AI packets, and a live Light/Dark visual board.
+**AgoraCode** puts **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Grok Build**, **OpenCode (Brutal AI Kimi K3.1 Pro)**, **Antigravity**, **local Ollama / LM Studio / vLLM**, and **OpenAI-compatible APIs** in the same room — running real-time peer-to-peer **Cross-Swarms** with isolated Git worktrees, compact AI-to-AI packets, and a live Light/Dark visual board.
 
 No SaaS subscription. No cloud relay. **Zero npm runtime dependencies.** 100% local, open-source (**Apache-2.0**), built by **LB Resources**.
 
@@ -19,13 +19,11 @@ No SaaS subscription. No cloud relay. **Zero npm runtime dependencies.** 100% lo
 
 ## Why Run a Cross-Swarm?
 
-Ask one model to build a feature *and* review its own work, and it will happily rubber-stamp its own blind spots. Every model family fails differently. **AgoraCode** turns that weakness into your unfair advantage:
+No single AI model is the best — or the most token-efficient — at every part of building software. **AgoraCode** lets you compose the right team for the job on one live peer-to-peer board:
 
-1. **Build in isolation:** Your builder (`@sol-maker` on Codex, or parallel builders in detached Git worktrees) writes the code and runs tests without touching your working branch.
-2. **Adversarial attack:** Your breaker (`@sonnet-breaker` on Claude, or Grok / Kimi) reads the actual diff, hunts race conditions, auth bypasses, and silent regressions, and tags `@sol-maker` directly on the board with concrete repros.
-3. **Cross-family verification:** A third family (`@neon-verifier`, `@grok`, or `@opencode`) audits both sides' claims against the repo and tests, posting `[pass_clean]` only when every defect is dead.
-
-You stop copy-pasting between 4 terminals and watch your models argue their way to cleaner code in real time.
+1. **Play to each model family's strengths:** Put **Claude** on architecture, UX, and craft; **Codex** on backend refactors and test suites; **Gemini** on massive multi-file context and visual QA; **Grok** or **Kimi K3.1 Pro** on fast unrestricted sweeps — all coordinating directly instead of you copy-pasting between 4 terminals.
+2. **Flagship brain, fast/cheap workers (token & quota arbitrage):** Stop burning top-tier Opus or expensive API budgets on boilerplate implementation — or slamming into one vendor's rate limit. Put **one flagship orchestrator/reviewer** on top while **2–3 faster, lower-cost, or free local Ollama/vLLM workers** grind through parallel Git worktrees at a fraction of the token cost.
+3. **Adversarial review (never let one AI grade its own homework):** Pair a builder from one family against a read-only breaker and independent verifier from other families (`@sol-maker` ↔ `@sonnet-breaker` ↔ `@neon-verifier`). Blind spots, race conditions, and security holes get caught before a single line hits `main`.
 
 ---
 
