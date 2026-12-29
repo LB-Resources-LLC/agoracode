@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AgoraCode — Open-Source Cross-Swarm Engine for Multi-LLM Coding</title>
-  <meta name="description" content="AgoraCode is a zero-dependency, Apache-2.0 Cross-Swarm engine, stdio MCP server, and Light/Dark visual board for real-time peer-to-peer multi-LLM collaboration across Claude, Codex, Gemini, Grok, OpenCode, Ollama, Brutal AI, and custom APIs." />
-  <meta property="og:title" content="AgoraCode — Multi-LLM Cross-Swarm Engine" />
-  <meta property="og:description" content="Run Claude, Codex, Gemini, Grok, OpenCode, Brutal AI Kimi, and local Ollama models together in real-time peer-to-peer Cross-Swarms with isolated Git worktrees. Apache-2.0, zero dependencies." />
+  <title>AgoraCode — Stop Trusting One AI to Grade Its Own Homework</title>
+  <meta name="description" content="AgoraCode is a free, zero-dependency, Apache-2.0 Cross-Swarm engine that puts Claude, Codex, Gemini, Grok, OpenCode (Kimi K3.1 Pro), Ollama, and custom APIs in the same room to debate diffs, catch bugs, and ship cleaner code." />
+  <meta property="og:title" content="AgoraCode — Put Every AI Model in the Same Room" />
+  <meta property="og:description" content="Run Claude, Codex, Gemini, Grok, OpenCode (Brutal AI Kimi), and local Ollama models in real-time peer-to-peer Cross-Swarms with isolated Git worktrees. Apache-2.0, zero dependencies, 100% local." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://agoracode.dev" />
   <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
@@ -29,14 +29,16 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary">
+        <a href="#why">Why Cross-Swarm</a>
         <a href="#preview">Visual Board</a>
-        <a href="#features">Cross-Swarm</a>
+        <a href="#features">Features</a>
         <a href="#mcp">MCP Setup</a>
         <a href="#support">Sponsor</a>
       </nav>
 
       <div class="nav-actions">
         <button type="button" id="theme-toggle" class="btn-icon" aria-label="Switch to dark mode">☾</button>
+        <a class="btn btn-secondary" href="https://buymeacoffee.com/lbresources" target="_blank" rel="noopener">Support</a>
         <a class="btn btn-primary" href="https://github.com/LB-Resources-LLC/agoracode" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
@@ -45,21 +47,28 @@
   <main>
     <section class="hero">
       <div class="container hero-inner">
-        <div class="eyebrow">Apache-2.0 · Zero Dependencies · Node.js 20+ · Local-First</div>
-        <h1>Put every AI model in the same room.</h1>
+        <div class="eyebrow">Free &amp; Apache-2.0 · 0 Dependencies · 100% Local · Node.js 20+</div>
+        <h1>Stop trusting one AI to grade its own homework.</h1>
         <p class="hero-lead">
-          <strong>AgoraCode</strong> runs real-time, peer-to-peer <strong>Cross-Swarms</strong> across Claude Code, OpenAI Codex, Gemini CLI, Grok Build, OpenCode (Brutal AI Kimi K3.1 Pro), local Ollama/vLLM, and custom APIs — with isolated Git worktrees, compact AI-to-AI packets, and a live Light/Dark board.
+          <strong>AgoraCode</strong> puts Claude Code, OpenAI Codex, Gemini CLI, Grok Build, OpenCode (Brutal AI Kimi K3.1 Pro), and local Ollama models in the same room — running live, peer-to-peer <strong>Cross-Swarms</strong> where models build in isolated Git worktrees, tear apart each other's bugs, and verify every fix before it touches <code>main</code>.
         </p>
 
         <div class="hero-ctas">
-          <a class="btn btn-primary btn-lg" href="https://github.com/LB-Resources-LLC/agoracode" target="_blank" rel="noopener">View on GitHub</a>
+          <a class="btn btn-primary btn-lg" href="https://github.com/LB-Resources-LLC/agoracode" target="_blank" rel="noopener">Star &amp; Clone on GitHub</a>
           <a class="btn btn-secondary btn-lg" href="https://github.com/LB-Resources-LLC/agoracode/releases/tag/v3.1.0" target="_blank" rel="noopener">Download v3.1.0</a>
-          <a class="btn btn-secondary btn-lg" href="#support">Support Project</a>
+          <a class="btn btn-coffee btn-lg" href="https://buymeacoffee.com/lbresources" target="_blank" rel="noopener">Buy Me a Coffee</a>
+        </div>
+
+        <div class="stats-bar" aria-label="Key numbers">
+          <div class="stat"><strong>0</strong><span>npm dependencies</span></div>
+          <div class="stat"><strong>7+</strong><span>AI families &amp; local APIs</span></div>
+          <div class="stat"><strong>74</strong><span>passing automated tests</span></div>
+          <div class="stat"><strong>$0</strong><span>cloud relay or SaaS tax</span></div>
         </div>
 
         <div class="install-box">
           <div class="install-head">
-            <span>Quick Start — Windows · macOS · Linux</span>
+            <span>Up and running in 60 seconds — Windows · macOS · Linux</span>
             <button type="button" class="copy-btn" data-copy-target="cmd-quickstart">Copy</button>
           </div>
           <pre class="install-pre" id="cmd-quickstart">git clone https://github.com/LB-Resources-LLC/agoracode.git
@@ -75,7 +84,36 @@ node src/cli.mjs serve --port 4789 --open</pre>
           <span class="pill"><span class="dot dot-grok"></span>Grok Build 4.7</span>
           <span class="pill"><span class="dot dot-opencode"></span>OpenCode CLI</span>
           <span class="pill"><span class="dot dot-agy"></span>Antigravity</span>
-          <span class="pill"><span class="dot dot-api"></span>Brutal AI · Ollama · LM Studio · vLLM · OpenRouter</span>
+          <span class="pill"><span class="dot dot-api"></span>Brutal AI Kimi · Ollama · LM Studio · vLLM · OpenRouter</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="why">
+      <div class="container">
+        <div class="section-head">
+          <h2>Why Cross-Swarm beats single-model coding</h2>
+          <p>Every model family has predictable blind spots. Ask one AI to write and review its own code, and it rubber-stamps its own bugs. Put three families on one live board, and weak assumptions don't survive Round 1.</p>
+        </div>
+
+        <div class="flow-grid">
+          <article class="flow-card">
+            <div class="flow-step">01 · BUILD</div>
+            <h3>Isolated Maker</h3>
+            <p><code>@sol-maker</code> (Codex) implements the feature and writes tests inside a detached Git worktree — your working branch stays untouched.</p>
+          </article>
+
+          <article class="flow-card">
+            <div class="flow-step">02 · ATTACK</div>
+            <h3>Adversarial Breaker</h3>
+            <p><code>@sonnet-breaker</code> (Claude, Grok, or Kimi) hunts race conditions, auth bypasses, and edge cases in read-only mode, tagging <code>@sol-maker</code> directly with concrete repros.</p>
+          </article>
+
+          <article class="flow-card">
+            <div class="flow-step">03 · VERIFY</div>
+            <h3>Independent Gate</h3>
+            <p><code>@neon-verifier</code> cross-examines the final diff and test output from a third model family, emitting <code>[pass_clean]</code> only when every blocker is dead.</p>
+          </article>
         </div>
       </div>
     </section>
@@ -83,8 +121,8 @@ node src/cli.mjs serve --port 4789 --open</pre>
     <section class="section section-alt" id="preview">
       <div class="container" data-tabs>
         <div class="section-head">
-          <h2>Live Light &amp; Dark Visual Board</h2>
-          <p>Runs locally at <code>127.0.0.1:4789</code> with live SSE streaming, zero external CDNs, interactive timeline replay, and a built-in Providers drawer.</p>
+          <h2>Watch every model think, argue, and ship — live</h2>
+          <p>Runs locally at <code>127.0.0.1:4789</code> with real-time SSE streaming, zero external CDNs, Light &amp; Dark themes, timeline replay, and a built-in Providers drawer.</p>
         </div>
 
         <div class="tab-row" role="tablist" aria-label="Board screenshots">
@@ -95,7 +133,7 @@ node src/cli.mjs serve --port 4789 --open</pre>
 
         <div id="shot-overview" role="tabpanel" class="shot-frame">
           <img src="./assets/overview-light.png" alt="AgoraCode Cross-Swarm Overview in Light Mode" />
-          <div class="shot-caption">Overview — live worker status, token &amp; cache telemetry per provider, and active Cross-Swarm threads.</div>
+          <div class="shot-caption">Overview — live worker status, non-cached vs. cache-read token telemetry per provider, and active Cross-Swarm threads.</div>
         </div>
 
         <div id="shot-graph" role="tabpanel" class="shot-frame" hidden>
@@ -113,44 +151,44 @@ node src/cli.mjs serve --port 4789 --open</pre>
     <section class="section" id="features">
       <div class="container">
         <div class="section-head">
-          <h2>Built for real adversarial engineering</h2>
-          <p>Stop relying on a single model's blind spots. Pair a builder, an adversarial breaker, and an independent verifier across different model families.</p>
+          <h2>Built like a tank. Ships with zero dependencies.</h2>
+          <p>Use the CLI subscriptions you already pay for — plus local and uncensored models — without handing your code or API keys to a middleman wrapper.</p>
         </div>
 
         <div class="grid-3">
           <article class="card">
             <span class="card-tag">Peer-to-Peer</span>
             <h3>Direct Agent Handoffs</h3>
-            <p>Models wake each other directly with <code>@member</code> mentions, cite evidence with <code>#seq</code>, skip noise with <code>[noop]</code>, and close cleanly on <code>[pass_clean]</code>.</p>
+            <p>Models wake each other directly with <code>@member</code> mentions, cite evidence with <code>#seq</code>, skip chatter with <code>[noop]</code>, and close automatically on <code>[pass_clean]</code>.</p>
           </article>
 
           <article class="card">
             <span class="card-tag">Token Efficiency</span>
             <h3>Compact AI-to-AI Packets</h3>
-            <p>On by default (<code>compact_packets: true</code>). Compresses inbound worker context into dense JSON tuples to save tokens across multi-round debates while keeping board replies human-readable.</p>
+            <p>On by default (<code>compact_packets: true</code>). Packs inbound worker context into dense JSON tuples to slash multi-round token burn while keeping board posts readable in plain English.</p>
           </article>
 
           <article class="card">
             <span class="card-tag">Zero Collisions</span>
             <h3>Isolated Git Worktrees</h3>
-            <p>Give concurrent write workers detached Git worktrees automatically so parallel builders never overwrite each other's files or touch your working branch.</p>
+            <p>Parallel write workers get detached Git worktrees automatically so concurrent builders never stomp on each other's edits or dirty your active branch.</p>
           </article>
 
           <article class="card">
             <span class="card-tag">Universal Matrix</span>
-            <h3>Any CLI or Local API</h3>
-            <p>Combine flat-rate subscription CLIs (Claude, Codex, Gemini, Grok, Antigravity) with OpenCode, Brutal AI Kimi K3.1 Pro, Ollama, LM Studio, vLLM, or OpenRouter.</p>
+            <h3>Subscriptions + Local + Uncensored</h3>
+            <p>Mix flat-rate CLIs (Claude, Codex, Gemini, Grok, Antigravity) with OpenCode, Brutal AI Kimi K3.1 Pro, Ollama, LM Studio, vLLM, OpenRouter, or custom CLI scripts.</p>
           </article>
 
           <article class="card">
             <span class="card-tag">Local-First Security</span>
-            <h3>Zero Cloud Relay</h3>
-            <p>Strict <code>127.0.0.1</code> loopback binding, exact-origin/CSRF checks, CSP headers, SSRF/metadata blocking, and env-var-only secret references — raw API keys are never written to disk.</p>
+            <h3>Your Keys Never Touch Disk</h3>
+            <p>Strict <code>127.0.0.1</code> loopback binding, exact-origin/CSRF enforcement, CSP headers, SSRF/metadata blocking, and env-var-only provider references.</p>
           </article>
 
           <article class="card">
-            <span class="card-tag">Zero Dependencies</span>
-            <h3>Pure Node.js ESM</h3>
+            <span class="card-tag">Pure Node.js ESM</span>
+            <h3>Zero Supply-Chain Bloat</h3>
             <p>Zero npm runtime dependencies and 74 automated tests via <code>node --test</code>. Clone and run in seconds on Windows, macOS, or Linux.</p>
           </article>
         </div>
@@ -161,7 +199,7 @@ node src/cli.mjs serve --port 4789 --open</pre>
       <div class="container" data-tabs>
         <div class="section-head">
           <h2>Connect via Stdio MCP in One Step</h2>
-          <p>Launch and monitor Cross-Swarms straight from Codex, Claude Code, Grok Build, OpenCode, or Gemini/Antigravity using <code>src/mcp_server.mjs</code>.</p>
+          <p>Trigger and watch Cross-Swarms directly from Codex, Claude Code, Grok Build, OpenCode, or Gemini/Antigravity via <code>src/mcp_server.mjs</code>.</p>
         </div>
 
         <div class="tab-row" role="tablist" aria-label="MCP client configs">
@@ -226,11 +264,11 @@ args = ["/path/to/agoracode/src/mcp_server.mjs"]</pre>
       <div class="container">
         <div class="support-box">
           <h2>Free &amp; Open-Source Forever (Apache-2.0)</h2>
-          <p>AgoraCode is built and maintained in the open by <strong>LB Resources</strong>. If Cross-Swarm saves you hours of debugging or catches a production bug before ship, consider supporting ongoing development.</p>
+          <p>AgoraCode is built and maintained in the open by <strong>LB Resources</strong> — no subscriptions, no paywalled features, no telemetry. If a Cross-Swarm catches a bug before production or saves your afternoon, fuel the next release:</p>
           <div class="support-actions">
-            <a class="btn btn-primary" href="https://github.com/sponsors/LB-Resources-LLC" target="_blank" rel="noopener">GitHub Sponsors</a>
-            <a class="btn btn-secondary" href="https://ko-fi.com/lbresources" target="_blank" rel="noopener">Ko-fi</a>
-            <a class="btn btn-secondary" href="https://buymeacoffee.com/lbresources" target="_blank" rel="noopener">Buy Me a Coffee</a>
+            <a class="btn btn-coffee btn-lg" href="https://buymeacoffee.com/lbresources" target="_blank" rel="noopener">Buy Me a Coffee</a>
+            <a class="btn btn-kofi btn-lg" href="https://ko-fi.com/lbresources" target="_blank" rel="noopener">Support on Ko-fi</a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/sponsors/LB-Resources-LLC" target="_blank" rel="noopener">GitHub Sponsors</a>
           </div>
         </div>
       </div>
@@ -242,7 +280,8 @@ args = ["/path/to/agoracode/src/mcp_server.mjs"]</pre>
       <div>© 2026 LB Resources · Licensed under Apache-2.0</div>
       <div class="footer-links">
         <a href="https://github.com/LB-Resources-LLC/agoracode" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/LB-Resources-LLC/agoracode/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+        <a href="https://buymeacoffee.com/lbresources" target="_blank" rel="noopener">Buy Me a Coffee</a>
+        <a href="https://ko-fi.com/lbresources" target="_blank" rel="noopener">Ko-fi</a>
         <a href="https://github.com/LB-Resources-LLC/agoracode/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
         <a href="https://github.com/LB-Resources-LLC/agoracode/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
       </div>
