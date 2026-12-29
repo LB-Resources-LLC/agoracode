@@ -1,11 +1,14 @@
 {
   "name": "agoracode",
+  "main": "./worker.mjs",
   "compatibility_date": "2026-12-28",
   "observability": {
     "enabled": true
   },
   "assets": {
-    "directory": "./public"
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/assets/*.mp4"]
   },
   "routes": [
     { "pattern": "agoracode.dev", "custom_domain": true },
